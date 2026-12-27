@@ -154,7 +154,7 @@ class BridgeGui(tk.Tk):
         )
         self.lbl_banner.pack(side="left", padx=22)
         self.chips = {}
-        for key in ("rtsp", "wd", "hls", "phase"):
+        for key in ("rtsp", "wd", "hls", "web", "phase"):
             lb = tk.Label(top, text=key.upper(), fg=DIM, bg=BG, bd=1, relief="solid",
                           font=("Consolas", 10), padx=10, pady=6)
             lb.pack(side="right", padx=6, pady=14)
@@ -284,6 +284,7 @@ class BridgeGui(tk.Tk):
             "rtsp": tk.BooleanVar(value=True),
             "watchdog": tk.BooleanVar(value=True),
             "hls": tk.BooleanVar(value=False),
+            "webview": tk.BooleanVar(value=False),
             "archive": tk.BooleanVar(value=False),
         }
         self.flag_btns: dict[str, tk.Checkbutton] = {}
@@ -292,6 +293,7 @@ class BridgeGui(tk.Tk):
             ("rtsp", "rtsp_engine", "rtsp_engine_d"),
             ("watchdog", "watchdog", "watchdog_d"),
             ("hls", "hls", "hls_d"),
+            ("webview", "webview", "webview_d"),
             ("archive", "archive", "archive_d"),
         ):
             fr = tk.Frame(right, bg="#101610")
@@ -343,6 +345,11 @@ class BridgeGui(tk.Tk):
         self._chip("rtsp", f"RTSP :{(s.get('rtsp') or {}).get('port', '')}" if running else t("chip_rtsp_off"), running or None)
         self._chip("wd", t("chip_wd_on") if s.get("watchdogRunning") else t("chip_wd_off"), bool(s.get("watchdogRunning")) or None)
         self._chip("hls", t("chip_hls_on") if s.get("hlsRunning") else t("chip_hls_off"), False if s.get("hlsRunning") else None)
+        web = s.get("webview") or {}
+        if web.get("error"):
+            self._chip("web", web["error"], False)
+        else:
+            self._chip("web", t("chip_web_on") if web.get("running") else t("chip_web_off"), bool(web.get("running")) or None)
         phase = {"idle": (t("phase_idle"), None), "waiting": (t("phase_wait"), None), "logged_in": (t("phase_in"), True), "error": (t("phase_err"), False)}
         lab, ok = phase.get(s.get("phase"), (s.get("phase") or "?", None))
         self._chip("phase", lab, ok)
