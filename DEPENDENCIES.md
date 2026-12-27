@@ -29,6 +29,7 @@ These sit next to the app. You can replace them with any compatible official bui
 | CPython 3.12 | PSF | Private copy under `runtime/` |
 | VideoLAN VLC 3.0.21 (official win64 zip) | GPL-2.0 (player); libVLC LGPL-2.1+ | `vlc/COPYING.txt` · https://www.videolan.org |
 | ffmpeg 9.0.1 essentials (Gyan, `--enable-gpl`) | GPL-3.0 | `bin/FFMPEG-LICENSE.txt` · https://ffmpeg.org |
+| go2rtc 1.11.0 (browser live view) | MIT | https://github.com/AlexxIT/go2rtc |
 
 ffmpeg is a separate process. Preview loads `libvlc`. We do not statically link either.
 

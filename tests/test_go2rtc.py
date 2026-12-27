@@ -301,6 +301,26 @@ def test_status_does_not_wait_for_a_slow_start() -> None:
     manager_env(run)
 
 
+def test_bundle_rejects_wrong_download() -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packaging" / "windows"))
+    import build_bundle as bb
+
+    old = bb.CACHE, bb.BIN
+    with tempfile.TemporaryDirectory() as d:
+        bb.CACHE, bb.BIN = Path(d), Path(d) / "bin"
+        junk = bb.CACHE / f"go2rtc_win64-{bb.GO2RTC_VER}.zip"
+        junk.write_bytes(b"x" * 1_100_000)
+        try:
+            bb.stage_go2rtc()
+        except SystemExit as exc:
+            assert "SHA-256" in str(exc), exc
+        else:
+            raise AssertionError("tampered zip accepted")
+        finally:
+            bb.CACHE, bb.BIN = old
+        assert not junk.exists() and not (Path(d) / "bin" / "go2rtc.exe").exists()
+
+
 def test_webview_flag_defaults_off() -> None:
     import services
 

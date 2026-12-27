@@ -10,6 +10,7 @@ Staging is packaging/windows/staging/ — not committed.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -30,6 +31,9 @@ PYTHON_VER = "3.12.10"
 PYTHON_URL = f"https://www.python.org/ftp/python/{PYTHON_VER}/python-{PYTHON_VER}-amd64.exe"
 VLC_URL = "https://download.videolan.org/pub/videolan/vlc/3.0.21/win64/vlc-3.0.21-win64.zip"
 FFMPEG_URL = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+GO2RTC_VER = "1.11.0"
+GO2RTC_URL = f"https://github.com/AlexxIT/go2rtc/releases/download/v{GO2RTC_VER}/go2rtc_win64.zip"
+GO2RTC_SHA256 = "581e7d4974df534c6412bde40b60feca5ac26f38a0491b5be879e8b680626668"
 ISCC = Path(r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe")
 
 UA = "tuya-rtsp-bridge-bundle/1.2 (+https://github.com/DanEng1982/tuya-rtsp-bridge)"
@@ -145,6 +149,20 @@ def stage_ffmpeg() -> None:
     log("ffmpeg staged")
 
 
+def stage_go2rtc() -> None:
+    z = download(GO2RTC_URL, CACHE / f"go2rtc_win64-{GO2RTC_VER}.zip")
+    got = hashlib.sha256(z.read_bytes()).hexdigest()
+    if got != GO2RTC_SHA256:
+        z.unlink()
+        raise SystemExit(f"go2rtc zip SHA-256 mismatch: {got}")
+    BIN.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(z) as archive:
+        # the zip holds one exe, named after the platform
+        name = next(n for n in archive.namelist() if n.lower().endswith(".exe"))
+        (BIN / "go2rtc.exe").write_bytes(archive.read(name))
+    log("go2rtc staged")
+
+
 def stage_engine() -> None:
     src = ROOT / "bin" / "tuya-ipc-terminal.exe"
     if not src.exists():
@@ -183,6 +201,8 @@ def verify(py: Path) -> None:
         raise SystemExit("ffmpeg missing after stage")
     if not (VLC_DIR / "libvlc.dll").exists():
         raise SystemExit("libvlc missing after stage")
+    if not (BIN / "go2rtc.exe").exists():
+        raise SystemExit("go2rtc missing after stage")
     log("verify ok")
 
 
@@ -206,6 +226,7 @@ def main() -> int:
     pip_install(py)
     stage_vlc()
     stage_ffmpeg()
+    stage_go2rtc()
     stage_engine()
     verify(py)
     compile_inno()
