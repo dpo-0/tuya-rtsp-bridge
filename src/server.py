@@ -13,7 +13,7 @@ import time
 import traceback
 from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import qrcode
 from PIL import Image
@@ -27,6 +27,7 @@ from procutil import kill_pids, pids_matching
 from local_ptz import LocalPtz
 from go2rtc_manager import Go2rtcManager, unique_ids
 from ui_http import claim_port
+from stills import Stills
 import services
 
 from paths import ffmpeg_exe, tuya_data, user_data, web_dir
@@ -50,6 +51,7 @@ local_ptz = LocalPtz(DATA, accounts)
 webview = Go2rtcManager(ROOT)
 shutting_down = threading.Event()
 capture = CaptureManager(ROOT / "archive", DATA / "capture.json", ffmpeg_exe)
+stills = Stills(ffmpeg_exe)
 state_lock = threading.Lock()
 ui_state = {
     "phase": "idle",
@@ -199,6 +201,16 @@ def capture_target(cam: dict) -> tuple[str, str]:
     did = str(cam.get("deviceId"))
     path = cam.get("rtspPath") or f"/{did}"
     return folder_name(path, did), f"rtsp://127.0.0.1:{rtsp.port}{path}/hd"
+
+
+def still_picture(device_id: str) -> bytes:
+    cam = next((c for c in accounts.cameras if str(c.get("deviceId")) == device_id), None)
+    if not cam:
+        raise RuntimeError("Unknown camera")
+    if not rtsp.running():
+        raise RuntimeError("RTSP engine is off")
+    path = cam.get("rtspPath") or f"/{device_id}"
+    return stills.get(device_id, f"rtsp://127.0.0.1:{rtsp.port}{path}/sd")
 
 
 def capture_tick() -> None:
@@ -462,6 +474,20 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Content-Length", str(len(png)))
             self.end_headers()
             self.wfile.write(png)
+            return
+        if path == "/api/still.jpg":
+            device_id = parse_qs(urlparse(self.path).query).get("id", [""])[0]
+            try:
+                jpg = still_picture(device_id)
+            except RuntimeError as exc:
+                self._json(503, {"error": str(exc)})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(jpg)))
+            self.end_headers()
+            self.wfile.write(jpg)
             return
         if path == "/api/frigate.yaml":
             self._text(200, frigate_yaml(public_state()), "text/yaml; charset=utf-8")

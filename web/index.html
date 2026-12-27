@@ -120,6 +120,12 @@
       padding: 16px 16px 14px;
       margin-bottom: 12px;
     }
+    .media { position: relative; max-width: 640px; aspect-ratio: 16/9; background: #000; margin-bottom: 12px; }
+    .media img, .media iframe { width: 100%; height: 100%; object-fit: contain; border: 0; display: block; }
+    .media .note { position: absolute; inset: 0; display: grid; place-items: center; font-size: 14px; opacity: .7; pointer-events: none; }
+    .media .bar { position: absolute; left: 8px; top: 8px; display: flex; gap: 6px; }
+    .media:not(.playing) .bar { top: auto; bottom: 8px; }
+    .media .bar button { background: rgba(0,0,0,.65); }
     .card h3 { font-size: 18px; margin-bottom: 4px; }
     .id { color: var(--dim); font-family: Consolas, monospace; font-size: 12px; word-break: break-all; }
     .url { font-family: Consolas, monospace; font-size: 14px; word-break: break-all; margin: 10px 0; }
@@ -303,6 +309,115 @@
         msg.textContent = e.message;
       }
     }
+    // Cards are kept between refreshes: rebuilding one would restart its player.
+    const cards = new Map();
+    const stillQueue = [];
+    let stillBusy = null;
+
+    function nextStill() {
+      if (stillBusy || !stillQueue.length) return;
+      const card = stillBusy = stillQueue.shift();
+      const img = new Image();
+      const done = (ok) => {
+        stillBusy = null;
+        card.still = ok ? img : null;
+        card.failed = !ok;
+        if (card.wanted) play(card, card.wanted);
+        else drawMedia(card);
+        nextStill();
+      };
+      img.alt = "";
+      img.onload = () => done(true);
+      img.onerror = () => done(false);
+      img.src = "/api/still.jpg?id=" + encodeURIComponent(card.id) + "&t=" + Date.now();
+      drawMedia(card);
+    }
+    function wantStill(card) {
+      card.failed = false;
+      stillQueue.push(card);
+      drawMedia(card);
+      nextStill();
+    }
+    function play(card, src) {
+      // A second connection while the camera is still opening breaks both.
+      if (stillBusy === card) { card.wanted = src; drawMedia(card); return; }
+      const queued = stillQueue.indexOf(card);
+      if (queued >= 0) stillQueue.splice(queued, 1);
+      card.wanted = null;
+      card.playing = src;
+      drawMedia(card);
+    }
+    function stop(card) {
+      card.playing = card.wanted = null;
+      if (card.still) drawMedia(card);
+      else wantStill(card);
+    }
+    function drawMedia(card) {
+      const box = card.media;
+      box.textContent = "";
+      box.classList.toggle("playing", !!card.playing);
+      const bar = document.createElement("div");
+      bar.className = "bar";
+      const button = (text, onclick, off) => {
+        const b = document.createElement("button");
+        b.textContent = text;
+        b.onclick = onclick;
+        b.disabled = !!off;
+        bar.appendChild(b);
+      };
+      if (card.playing) {
+        const frame = document.createElement("iframe");
+        frame.allow = "autoplay; fullscreen";
+        frame.src = `http://${location.hostname}:${card.port}/stream.html?src=${encodeURIComponent(card.playing)}&mode=webrtc,mse&width=100%`;
+        box.appendChild(frame);
+        button("Stop", () => stop(card));
+      } else {
+        if (card.still) box.appendChild(card.still);
+        const text = card.wanted ? "Starting…" : card.still ? "" :
+          card.failed ? "No picture" : stillBusy === card ? "Taking picture…" : "Waiting for picture…";
+        const note = document.createElement("div");
+        note.className = "note";
+        note.textContent = text;
+        box.appendChild(note);
+        button("▶ Play SD", () => play(card, card.embedId), !card.port);
+        button("▶ Play HD", () => play(card, card.embedId + "_hd"), !card.port);
+        if (card.failed) button("Retry picture", () => wantStill(card));
+      }
+      box.appendChild(bar);
+    }
+
+    function bindCard(root) {
+        root.querySelectorAll("[data-copy]").forEach(b => {
+          b.onclick = () => {
+            const t = b.textContent;
+            copyText(decodeURIComponent(b.dataset.copy));
+            b.textContent = "ok";
+            setTimeout(() => b.textContent = t, 800);
+          };
+        });
+        root.querySelectorAll("[data-cap]").forEach(el => {
+          el.onclick = () => capture(el.dataset.cap, {
+            deviceId: el.dataset.id,
+            on: el.type === "checkbox" ? el.checked : !!el.dataset.on,
+          });
+        });
+        root.querySelectorAll(".ptz-btn").forEach(b => {
+          const send = async (dir) => {
+            try {
+              await api("/api/ptz/move", { deviceId: b.dataset.ptz, direction: dir });
+            } catch (e) { console.error(e); }
+          };
+          if (b.dataset.dir === "stop") { b.onclick = () => send("stop"); return; }
+          let held = false;
+          const start = (ev) => { ev.preventDefault(); held = true; send(b.dataset.dir); };
+          const end = () => { if (!held) return; held = false; send("stop"); };
+          b.onpointerdown = start;
+          b.onpointerup = end;
+          b.onpointerleave = end;
+          b.onpointercancel = end;
+        });
+    }
+
     function render(s) {
       const sel = $("region");
       if (!sel.dataset.ready) {
@@ -356,10 +471,41 @@
       }
 
       if (!(s.cameras||[]).length) {
+        cards.clear();
+        stillQueue.length = 0;
         $("camTable").innerHTML = `<div class="empty">${s.loggedIn ? ((s.discovery && s.discovery.note) || "No cameras.") : "HD links appear after you scan."}</div>`;
       } else {
-        $("camTable").innerHTML = s.cameras.map(c => `
-          <article class="card">
+        const table = $("camTable");
+        table.querySelectorAll(".empty").forEach(el => el.remove());
+        for (const [id, card] of cards) {
+          if (s.cameras.some(c => c.deviceId === id)) continue;
+          card.node.remove();
+          cards.delete(id);
+          const queued = stillQueue.indexOf(card);
+          if (queued >= 0) stillQueue.splice(queued, 1);
+        }
+        s.cameras.forEach((c, index) => {
+          let card = cards.get(c.deviceId);
+          if (!card) {
+            const node = document.createElement("article");
+            node.className = "card";
+            node.innerHTML = `<div class="media"></div><div class="body"></div>`;
+            card = { id: c.deviceId, node, media: node.firstChild, body: node.lastChild };
+            cards.set(c.deviceId, card);
+          }
+          if (table.children[index] !== card.node) table.insertBefore(card.node, table.children[index] || null);
+          const port = web.running ? web.port : 0;
+          if (card.port !== port || card.embedId !== c.embedId) {
+            card.port = port;
+            card.embedId = c.embedId;
+            if (!port) card.playing = card.wanted = null;
+            drawMedia(card);
+          }
+          if (s.rtsp.running && !card.asked) {
+            card.asked = true;
+            wantStill(card);
+          }
+          const html = `
             <div class="row">
               <div>
                 <h3>${escapeHtml(c.deviceName)}</h3>
@@ -384,36 +530,11 @@
                 <button class="ptz-btn" data-ptz="${c.deviceId}" data-dir="down">↓</button>
                 <div></div>
               </div>
-            </div>
-          </article>`).join("");
-        $("camTable").querySelectorAll("[data-copy]").forEach(b => {
-          b.onclick = () => {
-            const t = b.textContent;
-            copyText(decodeURIComponent(b.dataset.copy));
-            b.textContent = "ok";
-            setTimeout(() => b.textContent = t, 800);
-          };
-        });
-        $("camTable").querySelectorAll("[data-cap]").forEach(el => {
-          el.onclick = () => capture(el.dataset.cap, {
-            deviceId: el.dataset.id,
-            on: el.type === "checkbox" ? el.checked : !!el.dataset.on,
-          });
-        });
-        $("camTable").querySelectorAll(".ptz-btn").forEach(b => {
-          const send = async (dir) => {
-            try {
-              await api("/api/ptz/move", { deviceId: b.dataset.ptz, direction: dir });
-            } catch (e) { console.error(e); }
-          };
-          if (b.dataset.dir === "stop") { b.onclick = () => send("stop"); return; }
-          let held = false;
-          const start = (ev) => { ev.preventDefault(); held = true; send(b.dataset.dir); };
-          const end = () => { if (!held) return; held = false; send("stop"); };
-          b.onpointerdown = start;
-          b.onpointerup = end;
-          b.onpointerleave = end;
-          b.onpointercancel = end;
+            </div>`;
+          if (card.html === html) return;
+          card.html = html;
+          card.body.innerHTML = html;
+          bindCard(card.body);
         });
       }
 
