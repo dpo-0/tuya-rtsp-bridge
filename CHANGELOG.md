@@ -5,6 +5,10 @@
 - Live view in the browser: bundled go2rtc 1.11.0, **Copy embed** iframe per camera (off by default, no password)
 - Fix black `hd` streams: the engine now sends HEVC video with the payload type its SDP announces (96), and go2rtc waits up to 30 s for a camera to open
 - Fix two UI servers running at once on Windows, which hid the live view buttons: a second server now exits before it starts anything
+- Several Tuya / Smart Life accounts at once: each QR login adds an account; remove accounts one by one
+- Cameras with the same name get `_2`, `_3` suffixes; existing RTSP URLs stay unchanged
+- An expired account keeps its camera list and is marked “sign in again”
+- Per-camera snapshot, record/stop and continuous recording; optional auto-delete of old files (off by default)
 
 ## 1.2.6
 

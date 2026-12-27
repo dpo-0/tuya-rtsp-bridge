@@ -22,6 +22,7 @@ if os.name == "nt":
         pass
 
 import tkinter as tk
+from tkinter import messagebox
 from PIL import Image, ImageTk
 
 from preview import LivePipePreview, VlcPreview
@@ -227,8 +228,11 @@ class BridgeGui(tk.Tk):
         self.btn_logout = tk.Button(btns, text=t("btn_logout"), command=self.do_logout, bg=PANEL, fg=INK,
                   relief="flat", padx=12, pady=8)
         self.btn_logout.pack(side="left", padx=8)
-        self.user = tk.Label(left, text="", fg=INK, bg=PANEL, justify="left")
-        self.user.pack(anchor="w", padx=18, pady=8)
+        self.lbl_accounts = tk.Label(left, text=t("accounts"), fg=DIM, bg=PANEL, font=("Segoe UI", 9))
+        self.lbl_accounts.pack(anchor="w", padx=18, pady=(4, 4))
+        self.account_box = tk.Frame(left, bg=PANEL)
+        self.account_box.pack(fill="x", padx=18)
+        self._accounts_seen: list | None = None
 
         head = tk.Frame(mid, bg=BG)
         head.pack(fill="x", padx=20, pady=16)
@@ -318,6 +322,18 @@ class BridgeGui(tk.Tk):
         self.btn_rst_u.pack(fill="x", padx=20, pady=4)
         self.btn_rst_a = tk.Button(right, text=t("rst_all"), command=self.do_rst_all, bg=PANEL, fg=INK, relief="flat", pady=10)
         self.btn_rst_a.pack(fill="x", padx=20, pady=4)
+        tk.Label(right, text=t("retention"), fg=DIM, bg="#101610", font=("Segoe UI", 9),
+                 wraplength=330, justify="left").pack(anchor="w", padx=20, pady=(18, 4))
+        keep = tk.Frame(right, bg="#101610")
+        keep.pack(fill="x", padx=20)
+        self.retention = tk.StringVar(value="0")
+        self._retention_seen: int | None = None
+        self._archive_dir = ""
+        tk.Spinbox(keep, from_=0, to=3650, textvariable=self.retention, width=6).pack(side="left")
+        tk.Button(keep, text=t("apply"), command=self.do_retention, bg=PANEL, fg=INK,
+                  relief="flat", padx=10).pack(side="left", padx=8)
+        tk.Button(keep, text=t("open_folder"), command=self.open_archive, bg=PANEL, fg=INK,
+                  relief="flat", padx=10).pack(side="left")
         self.status = tk.Label(right, text="", fg=DIM, bg="#101610", wraplength=330, justify="left")
         self.status.pack(anchor="w", padx=20, pady=16)
 
@@ -354,8 +370,12 @@ class BridgeGui(tk.Tk):
         lab, ok = phase.get(s.get("phase"), (s.get("phase") or "?", None))
         self._chip("phase", lab, ok)
         self.hint.config(text=s.get("message") or t("hint"), justify="right" if is_rtl() else "left")
-        user = s.get("user")
-        self.user.config(text=(f"{user.get('nickname') or t('account')}\n{user.get('email') or user.get('uid') or ''}" if user else ""))
+        self._sync_accounts(s.get("accounts") or [])
+        self._archive_dir = s.get("archiveDir") or ""
+        # Only overwrite the box when the stored value changes, not while typing.
+        if s.get("retentionDays") != self._retention_seen:
+            self._retention_seen = s.get("retentionDays")
+            self.retention.set(str(self._retention_seen or 0))
 
         regions = s.get("regions") or {}
         if not getattr(self, "_regions_ready", False):
@@ -395,6 +415,66 @@ class BridgeGui(tk.Tk):
             self.yaml.delete("1.0", "end")
             self.yaml.insert("1.0", y)
 
+    def _sync_accounts(self, accounts: list) -> None:
+        if accounts == self._accounts_seen:
+            return
+        self._accounts_seen = accounts
+        for child in self.account_box.winfo_children():
+            child.destroy()
+        for acc in accounts:
+            row = tk.Frame(self.account_box, bg=PANEL)
+            row.pack(fill="x", pady=2)
+            tk.Button(
+                row, text=t("remove_account"), bg=BG, fg=INK, relief="flat",
+                command=lambda a=acc: self.do_remove_account(a),
+            ).pack(side="right")
+            lines = f"{acc.get('email') or acc.get('key')}  ({acc.get('cameraCount', 0)})"
+            if acc.get("error"):
+                lines += "\n" + t("sign_in_again")
+            tk.Label(
+                row, text=lines, fg=BAD if acc.get("error") else INK, bg=PANEL,
+                justify="left", anchor="w", wraplength=220,
+            ).pack(side="left", fill="x")
+
+    def do_remove_account(self, acc: dict) -> None:
+        name = acc.get("email") or acc.get("key")
+        if not messagebox.askyesno(t("remove_account"), f"{t('remove_confirm')}\n{name}", parent=self):
+            return
+        body = {"key": acc.get("key")}
+        self._thread(lambda: self.after(0, lambda: self._paint(api("/api/accounts/remove", body))))
+
+    def _capture(self, action: str, body: dict) -> None:
+        def go() -> None:
+            try:
+                res = api(f"/api/capture/{action}", body)
+            except Exception as exc:
+                self.after(0, lambda msg=str(exc): self.status.config(text=msg))
+                return
+            if action == "snapshot":
+                self.after(0, lambda: self.status.config(text=f"{t('saved')}: {res.get('file')}"))
+            else:
+                self.after(0, lambda: self._paint(res))
+
+        self._thread(go)
+
+    def do_retention(self) -> None:
+        try:
+            days = int(self.retention.get())
+        except ValueError:
+            return
+        if days > 0 and not messagebox.askyesno(t("retention"), t("retention_confirm"), parent=self):
+            return
+        self._capture("retention", {"days": days})
+
+    def open_archive(self) -> None:
+        if not self._archive_dir:
+            return
+        Path(self._archive_dir).mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            os.startfile(self._archive_dir)
+        else:
+            subprocess.Popen(["xdg-open", self._archive_dir])
+
     def _local_url(self, url: str) -> str:
         if not url:
             return ""
@@ -433,11 +513,18 @@ class BridgeGui(tk.Tk):
                 self._cards[did] = self._make_card(cam)
             rec = self._cards[did]
             rec["name"].config(text=cam.get("deviceName") or t("camera"))
-            rec["id"].config(text=cam.get("deviceId") or "")
+            rec["id"].config(text="  ·  ".join(x for x in (cam.get("account"), cam.get("deviceId")) if x))
             rec["url_l"].config(text=url_hd)
             rec["url"] = url_hd
             rec["url_prev"] = url_prev
             rec["copy"].config(command=lambda u=url_hd: self._clip(u))
+            manual = bool(cam.get("manual"))
+            rec["rec_btn"].config(
+                text=t("stop_record" if manual else "record"),
+                command=lambda d=did, on=not manual: self._capture("record", {"deviceId": d, "on": on}),
+            )
+            rec["cont_var"].set(bool(cam.get("continuous")))
+            rec["rec_lbl"].config(text=t("rec_on") if cam.get("recording") else "")
             if self._fs is not None:
                 continue
             local = self._local_url(url_prev)
@@ -495,6 +582,21 @@ class BridgeGui(tk.Tk):
         rec["fsbtn"] = tk.Button(right, text=t("fullscreen"), command=lambda d=did: self._open_fullscreen(d),
                   bg=BG, fg=INK, relief="flat")
         rec["fsbtn"].pack(anchor="w", side="left", padx=8)
+        cap = tk.Frame(right, bg=PANEL)
+        cap.pack(side="bottom", anchor="w", pady=4)
+        tk.Button(cap, text=t("snapshot"), bg=BG, fg=INK, relief="flat",
+                  command=lambda d=did: self._capture("snapshot", {"deviceId": d})).pack(side="left")
+        rec["rec_btn"] = tk.Button(cap, text=t("record"), bg=BG, fg=INK, relief="flat")
+        rec["rec_btn"].pack(side="left", padx=8)
+        rec["cont_var"] = tk.BooleanVar(value=bool(cam.get("continuous")))
+        tk.Checkbutton(
+            cap, text=t("continuous"), variable=rec["cont_var"], fg=INK, bg=PANEL,
+            selectcolor=BG, activebackground=PANEL, activeforeground=AMBER,
+            command=lambda d=did, v=rec["cont_var"]: self._capture("continuous", {"deviceId": d, "on": v.get()}),
+        ).pack(side="left")
+        rec["rec_lbl"] = tk.Label(cap, text="", fg=BAD, bg=PANEL, font=("Segoe UI", 10, "bold"))
+        rec["rec_lbl"].pack(side="left", padx=8)
+
         ptz = tk.Frame(right, bg=PANEL)
         ptz.pack(anchor="w", pady=8)
 

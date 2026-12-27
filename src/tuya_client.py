@@ -314,7 +314,9 @@ class TuyaClient:
     def _try_password_relogin(self) -> bool:
         email, password, country = self._load_cloud_password()
         if not email or not password:
-            # try session email + stored password only
+            return False
+        # The stored password belongs to one account; never overwrite another one.
+        if email.lower() != self.account_email().lower():
             return False
         try:
             self.password_login(email, password, country)
@@ -455,6 +457,10 @@ class TuyaClient:
             )
         return out
 
+    def account_email(self) -> str:
+        login = self.login or {}
+        return str(login.get("email") or login.get("username") or login.get("uid") or "")
+
     def save_session(self) -> Path:
         if not self.login:
             raise RuntimeError("Nicht eingeloggt")
@@ -485,7 +491,15 @@ class TuyaClient:
         files = sorted(self.data_dir.glob("user_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not files:
             return False
-        data = json.loads(files[0].read_text(encoding="utf-8"))
+        return self.load_session(files[0])
+
+    def load_session(self, path: Path) -> bool:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict):
+            return False
         sd = data.get("sessionData") or {}
         host = sd.get("serverHost")
         if not host:
@@ -505,10 +519,6 @@ class TuyaClient:
                 domain=(c.get("domain") or host).lstrip("."),
                 path=c.get("path") or "/",
             )
-        cam_file = self.data_dir / "cameras.json"
-        if cam_file.exists():
-            registry = json.loads(cam_file.read_text(encoding="utf-8"))
-            self.cameras = registry.get("cameras") or []
         return bool(self.login)
 
     def discover_cameras(self) -> list[dict]:
@@ -638,25 +648,7 @@ class TuyaClient:
             "errors": errors[:8],
             "note": note,
         }
-        registry = {"cameras": cameras, "lastUpdated": _utc_iso(), "discovery": self.discovery}
-        (self.data_dir / "cameras.json").write_text(
-            json.dumps(registry, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
         return cameras
-
-    def logout(self) -> None:
-        for f in self.data_dir.glob("user_*.json"):
-            f.unlink(missing_ok=True)
-        cam = self.data_dir / "cameras.json"
-        if cam.exists():
-            cam.unlink()
-        self.session = requests.Session()
-        self.token = None
-        self.login = None
-        self.cameras = []
-        self.discovery = {}
-        self.last_error = None
-
 
 def slug(name: str) -> str:
     s = (name or "").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()

@@ -31,6 +31,8 @@
       min-height: 100vh;
     }
     button, select, input { font: inherit; color: inherit; }
+    input[type=number] { background: transparent; border: 1px solid var(--dim); padding: 6px 8px; }
+    label.cont { display: block; margin-top: 8px; white-space: nowrap; }
     button {
       cursor: pointer;
       border: 1px solid var(--line);
@@ -174,12 +176,9 @@
         <p class="hint" id="hint">Smart Life: <strong>scan</strong>, then confirm.</p>
         <div class="actions">
           <button class="pri" id="btnQr">Create QR</button>
-          <button class="ghost" id="btnOut">Sign out</button>
+          <button class="ghost" id="btnOut">Sign out all</button>
         </div>
-        <div class="user" id="userBox" hidden>
-          <div class="n" id="userName"></div>
-          <div class="e" id="userMail"></div>
-        </div>
+        <div class="user" id="accountBox" hidden></div>
       </aside>
       <section class="main">
         <div class="row" style="margin-bottom:14px">
@@ -191,6 +190,7 @@
             <button id="btnRefresh">Refresh cameras</button>
           </div>
         </div>
+        <div id="capMsg" class="id" style="margin-bottom:8px"></div>
         <div id="camTable"></div>
         <div style="margin-top:18px">
           <div class="row" style="margin-bottom:8px">
@@ -208,6 +208,13 @@
         <label class="sw"><input type="checkbox" id="fHls"><div><div class="t">HLS / VLC</div><div class="d">expensive x264 transcode</div></div></label>
         <label class="sw"><input type="checkbox" id="fWeb"><div><div class="t">Live view (browser)</div><div class="d">embed in web pages, no password</div></div></label>
         <label class="sw"><input type="checkbox" id="fArch"><div><div class="t">Bridge archive</div><div class="d">else Agent / Frigate</div></div></label>
+        <h2>Recordings</h2>
+        <label class="k" for="keepDays">Delete older than (days, 0 = never)</label>
+        <div class="actions">
+          <input id="keepDays" type="number" min="0" max="3650" value="0" style="width:90px">
+          <button id="btnKeep">Apply</button>
+        </div>
+        <div class="id" id="archDir"></div>
         <h2>Restart</h2>
         <div class="stack">
           <button id="btnRstRtsp">Restart engine (:8554)</button>
@@ -260,6 +267,42 @@
       document.execCommand("copy");
       box.remove();
     }
+    let accountsSeen = "";
+    function renderAccounts(list) {
+      const seen = JSON.stringify(list);
+      if (seen === accountsSeen) return;
+      accountsSeen = seen;
+      const box = $("accountBox");
+      box.hidden = !list.length;
+      box.innerHTML = list.map(a => `
+        <div class="row" style="margin-bottom:8px">
+          <div>
+            <div class="n">${escapeHtml(a.nickname || "Account")} (${a.cameraCount})</div>
+            <div class="e">${escapeHtml(a.email || a.key)}</div>
+            ${a.error ? `<div class="e">Sign in again (scan QR)</div>` : ""}
+          </div>
+          <button data-remove="${encodeURIComponent(a.key)}">Remove</button>
+        </div>`).join("");
+      box.querySelectorAll("[data-remove]").forEach(b => {
+        b.onclick = async () => {
+          if (!confirm("Remove this account?")) return;
+          b.disabled = true;
+          render(await api("/api/accounts/remove", { key: decodeURIComponent(b.dataset.remove) }));
+        };
+      });
+    }
+    let keepSeen = null;
+    async function capture(action, body) {
+      const msg = $("capMsg");
+      try {
+        if (action === "snapshot") msg.textContent = "…";
+        const res = await api("/api/capture/" + action, body);
+        if (action === "snapshot") msg.textContent = "Saved: " + res.file;
+        else { msg.textContent = ""; render(res); }
+      } catch (e) {
+        msg.textContent = e.message;
+      }
+    }
     function render(s) {
       const sel = $("region");
       if (!sel.dataset.ready) {
@@ -299,11 +342,7 @@
         lastQrId = "";
       }
 
-      $("userBox").hidden = !s.user;
-      if (s.user) {
-        $("userName").textContent = s.user.nickname || "Account";
-        $("userMail").textContent = s.user.email || s.user.uid;
-      }
+      renderAccounts(s.accounts || []);
 
       $("camCount").textContent = (s.cameras||[]).length + " · " + s.lanIp + ":" + s.rtsp.port;
 
@@ -324,11 +363,15 @@
             <div class="row">
               <div>
                 <h3>${escapeHtml(c.deviceName)}</h3>
-                <div class="id">${escapeHtml(c.deviceId)}</div>
+                <div class="id">${escapeHtml([c.account, c.deviceId].filter(Boolean).join(" · "))}</div>
                 <div class="url">${escapeHtml(c.rtspHd)}</div>
                 <button data-copy="${encodeURIComponent(c.rtspHd)}">Copy HD</button>
                 ${web.running ? `<button data-copy="${encodeURIComponent(embedCode(s, c.embedId))}">Copy embed</button>
                 <button data-copy="${encodeURIComponent(embedCode(s, c.embedId + "_hd"))}">Copy embed HD</button>` : ""}
+                <button data-cap="snapshot" data-id="${c.deviceId}">Snapshot</button>
+                <button data-cap="record" data-id="${c.deviceId}" data-on="${c.manual ? "" : "1"}">${c.manual ? "Stop" : "Record"}</button>
+                <label class="cont"><input type="checkbox" data-cap="continuous" data-id="${c.deviceId}" ${c.continuous ? "checked" : ""}> Record continuously</label>
+                ${c.recording ? `<strong style="color:#e05a4f">● REC</strong>` : ""}
               </div>
               <div class="ptz">
                 <div></div>
@@ -351,6 +394,12 @@
             setTimeout(() => b.textContent = t, 800);
           };
         });
+        $("camTable").querySelectorAll("[data-cap]").forEach(el => {
+          el.onclick = () => capture(el.dataset.cap, {
+            deviceId: el.dataset.id,
+            on: el.type === "checkbox" ? el.checked : !!el.dataset.on,
+          });
+        });
         $("camTable").querySelectorAll(".ptz-btn").forEach(b => {
           const send = async (dir) => {
             try {
@@ -366,6 +415,12 @@
           b.onpointerleave = end;
           b.onpointercancel = end;
         });
+      }
+
+      $("archDir").textContent = s.archiveDir || "";
+      if (s.retentionDays !== keepSeen) {
+        keepSeen = s.retentionDays;
+        $("keepDays").value = keepSeen || 0;
       }
 
       let y = "# no cameras yet";
@@ -411,6 +466,11 @@
       render(await api("/api/logout", {}));
     };
     $("btnRefresh").onclick = async () => render(await api("/api/cameras/refresh", {}));
+    $("btnKeep").onclick = () => {
+      const days = Number($("keepDays").value);
+      if (days > 0 && !confirm("Older recordings and snapshots will be deleted permanently. Continue?")) return;
+      capture("retention", { days });
+    };
     $("btnYaml").onclick = () => copyText(yamlText);
     $("btnRstRtsp").onclick = async () => render(await api("/api/restart/rtsp", {}));
     $("btnRstUi").onclick = async () => { await api("/api/restart/ui", {}); };
