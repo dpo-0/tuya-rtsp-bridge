@@ -1,6 +1,7 @@
 """Lokales Tuya→RTSP Brücken-Tool. UI auf http://127.0.0.1:8787"""
 from __future__ import annotations
 
+import atexit
 import io
 import json
 import os
@@ -20,10 +21,13 @@ from PIL import Image
 from rtsp_manager import RtspManager
 from hd_proxy import MultiHdProxy
 from tuya_client import REGIONS, TuyaClient, safe_poll_text, slug
+from accounts import AccountManager
+from recorder import MARKER, CaptureManager, folder_name
+from procutil import kill_pids, pids_matching
 from local_ptz import LocalPtz
 import services
 
-from paths import tuya_data, user_data, web_dir
+from paths import ffmpeg_exe, tuya_data, user_data, web_dir
 from i18n import t, load_lang
 
 ROOT = user_data()
@@ -33,19 +37,22 @@ HOST = "0.0.0.0"
 PORT = 8787
 
 load_lang()
-client = TuyaClient(DATA)
+accounts = AccountManager(DATA)
+pending: TuyaClient | None = None  # QR login in progress
+ui_region = accounts.region_id
+last_error: str | None = None
 rtsp = RtspManager(ROOT)
 hd_proxy = MultiHdProxy()
 sd_proxy = MultiHdProxy(copy=True)
-local_ptz = LocalPtz(DATA, client)
+local_ptz = LocalPtz(DATA, accounts)
+capture = CaptureManager(ROOT / "archive", DATA / "capture.json", ffmpeg_exe)
 state_lock = threading.Lock()
 ui_state = {
     "phase": "idle",
     "message": t("msg_qr"),
 }
 
-client.load_latest_session()
-if client.login:
+if accounts.keys():
     ui_state["phase"] = "logged_in"
     ui_state["message"] = t("msg_session")
 
@@ -61,55 +68,74 @@ def lan_ip() -> str:
         s.close()
 
 
+def camera_ids(cameras: list[dict]) -> list[str]:
+    """Unique Frigate/HLS ids, in camera order."""
+    out: list[str] = []
+    for cam in cameras:
+        base = slug(cam.get("deviceName") or cam.get("deviceId") or "cam")
+        fid, n = base, 2
+        while fid in out:
+            fid, n = f"{base}_{n}", n + 1
+        out.append(fid)
+    return out
+
+
 def public_state() -> dict:
     ip = lan_ip()
-    login = client.login or {}
+    summaries = accounts.summaries()
+    emails = {a["key"]: a["email"] for a in summaries}
+    found = accounts.cameras
+    recording = capture.recording()
     cameras = []
-    for cam in client.cameras:
+    for cam, fid in zip(found, camera_ids(found)):
         path = cam.get("rtspPath") or f"/{cam.get('deviceId')}"
-        fid = slug(cam.get("deviceName") or cam.get("deviceId") or "cam")
         cameras.append(
             {
                 **cam,
+                "account": emails.get(cam.get("userKey"), ""),
                 "rtspHd": f"rtsp://{ip}:{rtsp.port}{path}/hd",
                 "rtspSd": f"rtsp://{ip}:{rtsp.port}{path}/sd",
                 "hlsHd": f"http://{ip}:{PORT}/live/{fid}/index.m3u8",
                 "hlsSd": f"http://{ip}:{PORT}/live/{fid}/sd/index.m3u8",
                 "frigateId": fid,
+                "recording": cam.get("deviceId") in recording,
+                "manual": cam.get("deviceId") in capture.manual,
+                "continuous": cam.get("deviceId") in capture.continuous,
             }
         )
+    first = summaries[0] if summaries else None
+    qr = pending
+    host = REGIONS[ui_region]["host"]
     with state_lock:
         phase = ui_state["phase"]
         message = ui_state["message"]
     return {
         "phase": phase,
         "message": message,
-        "region": client.region_id,
+        "region": ui_region,
         "regions": {k: {"host": v["host"], "label": v["label"]} for k, v in REGIONS.items()},
-        "host": client.host,
-        "loginUrl": f"https://{client.host}/login",
-        "loggedIn": bool(client.login),
-        "user": {
-            "nickname": login.get("nickname") or "",
-            "email": login.get("email") or login.get("username") or "",
-            "uid": login.get("uid") or "",
-        }
-        if client.login
-        else None,
-        "hasQr": bool(client.token) and phase == "waiting",
-        "qrId": (client.token or "")[-12:],
-        "pollCount": client.poll_count,
-        "lastPoll": safe_poll_text(client.last_poll),
+        "host": host,
+        "loginUrl": f"https://{host}/login",
+        "loggedIn": bool(summaries),
+        "accounts": summaries,
+        "user": {"nickname": first["nickname"], "email": first["email"], "uid": ""} if first else None,
+        "hasQr": bool(qr and qr.token) and phase == "waiting",
+        "qrId": ((qr.token if qr else "") or "")[-12:],
+        "pollCount": qr.poll_count if qr else 0,
+        "lastPoll": safe_poll_text(qr.last_poll if qr else None),
         "cameras": cameras,
-        "discovery": getattr(client, "discovery", None) or {},
+        "discovery": accounts.discovery,
         "rtsp": rtsp.status(),
         "hdProxy": hd_proxy.status(),
         "sdProxy": sd_proxy.status(),
         "lanIp": ip,
         "uiPort": PORT,
         "lang": __import__("i18n").current_lang(),
-        "error": client.last_error,
+        "error": last_error,
         **services.status(),
+        "archiveRunning": bool(recording),
+        "retentionDays": capture.retention_days,
+        "archiveDir": str(capture.root),
         "hlsRunning": any((v or {}).get("running") for v in hd_proxy.status().values()),
     }
 
@@ -129,8 +155,60 @@ def apply_service_flags(body: dict) -> dict:
         hd_proxy.stop()
         sd_proxy.stop()
     services.set_watchdog(flags["watchdog"])
-    services.set_archive(flags["archive"])
+    capture_tick()
     return flags
+
+
+def capture_target(cam: dict) -> tuple[str, str]:
+    did = str(cam.get("deviceId"))
+    path = cam.get("rtspPath") or f"/{did}"
+    return folder_name(path, did), f"rtsp://127.0.0.1:{rtsp.port}{path}/hd"
+
+
+def capture_tick() -> None:
+    """Make the running recorders match manual, continuous and "record all"."""
+    targets = {str(c.get("deviceId")): capture_target(c) for c in accounts.cameras}
+    capture.sync(targets, services.load_flags()["archive"], rtsp.running())
+
+
+def capture_loop() -> None:
+    # Recorders left over from a killed server (or the old archive_recorder.py).
+    kill_pids(pids_matching("archive_recorder.py") + pids_matching(MARKER))
+    next_cleanup = 0.0
+    while True:
+        try:
+            capture_tick()
+            if time.time() >= next_cleanup:
+                next_cleanup = time.time() + 3600
+                capture.cleanup()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(10)
+
+
+def capture_api(action: str, body: dict) -> dict:
+    if action == "retention":
+        capture.set_retention(body.get("days"))
+        capture.cleanup()
+        return public_state()
+    device_id = str(body.get("deviceId") or "")
+    cam = next((c for c in accounts.cameras if c.get("deviceId") == device_id), None)
+    if not cam:
+        raise RuntimeError("Unknown camera")
+    on = bool(body.get("on"))
+    if (action == "snapshot" or on) and not rtsp.running():
+        raise RuntimeError("RTSP engine is off")
+    if action == "snapshot":
+        folder, url = capture_target(cam)
+        return {"status": "ok", "file": str(capture.snapshot(folder, url))}
+    setter = {"record": capture.set_manual, "continuous": capture.set_continuous}[action]
+    setter(device_id, on)
+    try:
+        capture_tick()
+    except Exception:
+        setter(device_id, not on)
+        raise
+    return public_state()
 
 
 def restart_rtsp_engine() -> None:
@@ -160,15 +238,16 @@ def restart_ui_later() -> None:
         env=env,
         creationflags=flags,
     )
+    capture.stop_all()
     threading.Thread(target=lambda: (time.sleep(0.5), os._exit(0)), daemon=True).start()
 
 
 def start_hls_proxies() -> None:
     """Nur manuell oder Flag HLS. Autostart aus — Agent nutzt RTSP."""
-    if not rtsp.running() or not client.cameras:
+    cameras = accounts.cameras
+    if not rtsp.running() or not cameras:
         return
-    for cam in client.cameras:
-        cam_id = slug(cam.get("deviceName") or cam.get("deviceId") or "cam")
+    for cam, cam_id in zip(cameras, camera_ids(cameras)):
         path = cam.get("rtspPath") or f"/{cam.get('deviceId')}"
         url = f"rtsp://127.0.0.1:{rtsp.port}{path}/hd"
         try:
@@ -185,7 +264,9 @@ def set_phase(phase: str, message: str) -> None:
 
 def qr_png_bytes() -> bytes:
     """Square QR PNG at fixed pixel size — GUI must not stretch further."""
-    payload = client.qr_payload()
+    if not pending:
+        raise RuntimeError("Kein QR-Token")
+    payload = pending.qr_payload()
     # box_size picked so final image ≈ 320px after border
     qr = qrcode.QRCode(
         version=None,
@@ -206,45 +287,59 @@ def qr_png_bytes() -> bytes:
 
 
 def start_qr_flow(region_id: str) -> None:
-    if region_id != client.region_id:
-        client.set_region(region_id)
-    client.generate_qr()
-    gen = client.generation
+    """Add an account by QR. Accounts already signed in stay signed in."""
+    global pending, ui_region
+    login = TuyaClient(DATA)
+    login.set_region(region_id)
+    login.generate_qr()
+    pending, ui_region = login, region_id
     set_phase("waiting", "QR mit Smart Life / Tuya Smart scannen und bestätigen.")
-    threading.Thread(target=_poll_worker, args=(gen,), daemon=True).start()
+    threading.Thread(target=_poll_worker, args=(login,), daemon=True).start()
 
 
-def _poll_worker(generation: int) -> None:
+def _poll_worker(login: TuyaClient) -> None:
+    global pending, last_error
     try:
-        while client.generation == generation:
-            got = client.wait_login(timeout_s=80, interval_s=1.0, generation=generation)
-            if client.generation != generation:
+        while pending is login:
+            got = login.wait_login(timeout_s=80, interval_s=1.0, generation=login.generation)
+            if pending is not login:
                 return
             if got:
-                client.save_session()
+                login.save_session()
+                pending = None
                 set_phase("logged_in", "Login ok. Suche Kameras …")
-                try:
-                    cams = client.discover_cameras()
-                except Exception as exc:
-                    cams = []
-                    client.last_error = str(exc)
-                note = (getattr(client, "discovery", None) or {}).get("note")
-                set_phase("logged_in", note or f"{len(cams)} Kamera(s) gefunden.")
-                try:
-                    rtsp.start()
-                    apply_service_flags(services.load_flags())
-                    set_phase("logged_in", f"{len(cams)} Kamera(s) · RTSP :{rtsp.port}")
-                    local_ptz.warmup([c.get("deviceId") for c in cams if c.get("deviceId")])
-                except Exception as exc:
-                    set_phase("logged_in", f"{len(cams)} Kamera(s). RTSP: {exc}")
+                refresh_bridge()
                 return
-            client.generate_qr()
-            generation = client.generation
+            login.generate_qr()
             set_phase("waiting", "QR erneuert — bitte erneut scannen.")
     except Exception as exc:
-        client.last_error = str(exc)
+        last_error = str(exc)
         set_phase("error", str(exc))
         traceback.print_exc()
+
+
+def stop_bridge() -> None:
+    capture.stop_all()
+    hd_proxy.stop()
+    sd_proxy.stop()
+    rtsp.stop()
+
+
+def refresh_bridge() -> None:
+    """Rediscover every account and (re)start the engine on the merged list."""
+    cams = accounts.refresh()
+    note = accounts.discovery.get("note") or ""
+    if not cams:
+        stop_bridge()
+        set_phase("logged_in" if accounts.keys() else "idle", note or t("msg_qr"))
+        return
+    try:
+        restart_rtsp_engine()
+        apply_service_flags(services.load_flags())
+        set_phase("logged_in", f"{len(cams)} Kamera(s) · RTSP :{rtsp.port}")
+        local_ptz.warmup([c.get("deviceId") for c in cams if c.get("deviceId")])
+    except Exception as exc:
+        set_phase("logged_in", f"{len(cams)} Kamera(s). RTSP: {exc}")
 
 
 def frigate_yaml(state: dict) -> str:
@@ -318,7 +413,7 @@ class Handler(SimpleHTTPRequestHandler):
             self._json(200, public_state())
             return
         if path == "/api/qr.png":
-            if not client.token:
+            if not (pending and pending.token):
                 self.send_error(404, "Kein QR")
                 return
             png = qr_png_bytes()
@@ -335,9 +430,15 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self) -> None:
+        global pending
         path = urlparse(self.path).path
         try:
             body = self._read_json()
+            if path in ("/api/capture/snapshot", "/api/capture/record",
+                        "/api/capture/continuous", "/api/capture/retention"):
+                self._json(200, capture_api(path.rsplit("/", 1)[1], body))
+                return
+
             if path == "/api/ptz/move":
                 device_id = body.get("deviceId")
                 direction = body.get("direction")
@@ -361,11 +462,7 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 if not email:
                     # fall back to session email
-                    try:
-                        lr = getattr(client, "login", None) or {}
-                        email = (lr.get("email") if isinstance(lr, dict) else "") or ""
-                    except Exception:
-                        email = ""
+                    email = next((a["email"] for a in accounts.summaries() if "@" in a["email"]), "")
                 if not email:
                     self._json(400, {"error": "email required"})
                     return
@@ -391,27 +488,21 @@ class Handler(SimpleHTTPRequestHandler):
                 self._json(200, public_state())
                 return
             if path == "/api/logout":
-                hd_proxy.stop()
-                sd_proxy.stop()
-                rtsp.stop()
-                client.logout()
+                pending = None
+                capture.manual.clear()
+                stop_bridge()
+                accounts.remove_all()
                 set_phase("idle", "Abgemeldet.")
                 self._json(200, public_state())
                 return
+            if path == "/api/accounts/remove":
+                accounts.remove(str(body.get("key") or ""))
+                # A device shared with another account can reappear here.
+                refresh_bridge()
+                self._json(200, public_state())
+                return
             if path == "/api/cameras/refresh":
-                if client.login:
-                    try:
-                        client.save_session()
-                    except Exception:
-                        pass
-                cams = client.discover_cameras()
-                set_phase("logged_in", f"{len(cams)} Kamera(s) gefunden.")
-                try:
-                    restart_rtsp_engine()
-                    apply_service_flags(services.load_flags())
-                    set_phase("logged_in", f"{len(cams)} Kamera(s) · RTSP :{rtsp.port}")
-                except Exception as exc:
-                    set_phase("logged_in", f"{len(cams)} Kamera(s). RTSP: {exc}")
+                refresh_bridge()
                 self._json(200, public_state())
                 return
             if path == "/api/rtsp/start":
@@ -422,6 +513,7 @@ class Handler(SimpleHTTPRequestHandler):
                 hd_proxy.stop()
                 sd_proxy.stop()
                 rtsp.stop()
+                capture.stop_all()
                 self._json(200, public_state())
                 return
             if path == "/api/hd-proxy/start":
@@ -453,7 +545,7 @@ class Handler(SimpleHTTPRequestHandler):
             if path == "/api/restart/all":
                 hd_proxy.stop()
                 sd_proxy.stop()
-                services.set_archive(False)
+                capture.stop_all()
                 restart_rtsp_engine()
                 self._json(200, public_state())
                 restart_ui_later()
@@ -483,23 +575,15 @@ def _attach_file_log() -> None:
 def main() -> None:
     _attach_file_log()
     WEB.mkdir(parents=True, exist_ok=True)
-    if client.login:
+    if accounts.keys():
         try:
-            # Always discover cameras when session is loaded
-            cams = client.discover_cameras()
-            set_phase("logged_in", f"{len(cams)} Kamera(s) gefunden.")
-            client.cameras = cams
-            if cams:
-                try:
-                    rtsp.start()
-                    apply_service_flags(services.load_flags())
-                    set_phase("logged_in", f"{len(cams)} Kamera(s) · RTSP :{rtsp.port}")
-                    local_ptz.warmup([c.get("deviceId") for c in cams if c.get("deviceId")])
-                except Exception as exc:
-                    set_phase("logged_in", f"{len(cams)} Kamera(s). RTSP: {exc}")
+            # Always discover cameras when sessions are loaded
+            refresh_bridge()
         except Exception as exc:
             set_phase("logged_in", f"Sitzung geladen. Kamerasuche: {exc}")
 
+    atexit.register(capture.stop_all)
+    threading.Thread(target=capture_loop, daemon=True).start()
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Tuya-Brücke: http://127.0.0.1:{PORT}  (PTZ=LAN-DP 119)")
     try:

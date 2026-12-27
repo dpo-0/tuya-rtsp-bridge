@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Several Tuya / Smart Life accounts at once: each QR login adds an account; remove accounts one by one
+- Cameras with the same name get `_2`, `_3` suffixes; existing RTSP URLs stay unchanged
+- An expired account keeps its camera list and is marked “sign in again”
+- Per-camera snapshot, record/stop and continuous recording; optional auto-delete of old files (off by default)
+
 ## 1.2.6
 
 - HA add-on: bust Docker git-clone cache (stale 1.2.4 image after “update”)

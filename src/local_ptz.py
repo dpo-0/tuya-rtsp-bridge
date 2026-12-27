@@ -150,10 +150,10 @@ def _scan_6668(prefix: str | None = None) -> list[str]:
 
 
 class LocalPtz:
-    def __init__(self, data_dir: Path, tuya_client) -> None:
+    def __init__(self, data_dir: Path, accounts) -> None:
         self.data_dir = data_dir
-        self.client = tuya_client
-        region = getattr(tuya_client, "region_id", None) or "eu"
+        self.accounts = accounts
+        region = getattr(accounts, "region_id", None) or "eu"
         self.cloud = CloudMobile(data_dir, region_id=str(region))
         self._lock = threading.Lock()
         self._map: dict[str, dict] = {}
@@ -162,11 +162,6 @@ class LocalPtz:
 
     def _seed_cloud_email(self) -> None:
         try:
-            login = getattr(self.client, "login", None) or {}
-            if isinstance(login, dict) and login:
-                self.cloud.seed_from_session(login)
-                return
-            # session file fallback
             for p in self.data_dir.glob("user_*.json"):
                 data = json.loads(p.read_text(encoding="utf-8"))
                 lr = (data.get("sessionData") or {}).get("loginResult") or {}
@@ -198,7 +193,7 @@ class LocalPtz:
         (self.data_dir / LAN_CACHE).write_text(json.dumps(out, indent=2), encoding="utf-8")
 
     def _local_key(self, device_id: str) -> str:
-        body = self.client._post(
+        body = self.accounts.client_for_device(device_id)._post(
             "/api/jarvis/config",
             payload={"devId": device_id, "clientTraceId": "ptz"},
             referer="/playback",

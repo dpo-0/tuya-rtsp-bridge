@@ -64,10 +64,6 @@ def watchdog_running() -> bool:
     return bool(pids_matching("rtsp_watchdog.py"))
 
 
-def archive_running() -> bool:
-    return bool(pids_matching("archive_recorder.py"))
-
-
 def set_watchdog(on: bool) -> None:
     if on:
         if not watchdog_running():
@@ -82,18 +78,9 @@ def set_watchdog(on: bool) -> None:
             pass
 
 
-def set_archive(on: bool) -> None:
-    if on:
-        if not archive_running():
-            _spawn("archive_recorder.py")
-        return
-    kill_pids(pids_matching("archive_recorder.py"))
-
-
 def status() -> dict[str, Any]:
     flags = load_flags()
     return {
         "flags": flags,
         "watchdogRunning": watchdog_running(),
-        "archiveRunning": archive_running(),
     }
