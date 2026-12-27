@@ -160,6 +160,7 @@
         <div class="chip" id="rtspChip">RTSP</div>
         <div class="chip" id="wdChip">Watchdog</div>
         <div class="chip" id="hlsChip">HLS</div>
+        <div class="chip" id="webChip">Live view</div>
         <div class="chip" id="phaseChip">…</div>
       </div>
     </header>
@@ -205,6 +206,7 @@
         <label class="sw"><input type="checkbox" id="fRtsp"><div><div class="t">RTSP engine</div><div class="d">:8554 for Agent / Frigate</div></div></label>
         <label class="sw"><input type="checkbox" id="fWd"><div><div class="t">Watchdog</div><div class="d">restarts dead streams</div></div></label>
         <label class="sw"><input type="checkbox" id="fHls"><div><div class="t">HLS / VLC</div><div class="d">expensive x264 transcode</div></div></label>
+        <label class="sw"><input type="checkbox" id="fWeb"><div><div class="t">Live view (browser)</div><div class="d">embed in web pages, no password</div></div></label>
         <label class="sw"><input type="checkbox" id="fArch"><div><div class="t">Bridge archive</div><div class="d">else Agent / Frigate</div></div></label>
         <h2>Restart</h2>
         <div class="stack">
@@ -242,6 +244,22 @@
     function escapeHtml(s) {
       return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
     }
+    function embedCode(s, id) {
+      const local = ["localhost", "127.0.0.1", "[::1]"];
+      const host = local.includes(location.hostname) ? s.lanIp : location.hostname;
+      const url = `http://${host}:${s.webview.port}/stream.html?src=${encodeURIComponent(id)}&mode=webrtc,mse`;
+      return `<iframe src="${url}" style="width:100%;aspect-ratio:16/9;border:0" allow="autoplay; fullscreen"></iframe>`;
+    }
+    function copyText(text) {
+      // navigator.clipboard only exists on https and localhost
+      if (navigator.clipboard) return navigator.clipboard.writeText(text);
+      const box = document.createElement("textarea");
+      box.value = text;
+      document.body.appendChild(box);
+      box.select();
+      document.execCommand("copy");
+      box.remove();
+    }
     function render(s) {
       const sel = $("region");
       if (!sel.dataset.ready) {
@@ -262,6 +280,9 @@
       chip($("rtspChip"), s.rtsp && s.rtsp.running ? "RTSP :" + s.rtsp.port : "RTSP off", s.rtsp && s.rtsp.running ? "ok" : "");
       chip($("wdChip"), s.watchdogRunning ? "Watchdog on" : "Watchdog off", s.watchdogRunning ? "ok" : "");
       chip($("hlsChip"), s.hlsRunning ? "HLS on" : "HLS off", s.hlsRunning ? "wait" : "");
+
+      const web = s.webview || {};
+      chip($("webChip"), web.error || (web.running ? "Live view on" : "Live view off"), web.error ? "bad" : web.running ? "ok" : "");
 
       $("hint").innerHTML = s.message
         ? (s.pollCount ? (s.message + " · Poll " + s.pollCount) : s.message)
@@ -292,6 +313,7 @@
         $("fWd").checked = !!flags.watchdog;
         $("fHls").checked = !!flags.hls;
         $("fArch").checked = !!flags.archive;
+        $("fWeb").checked = !!flags.webview;
       }
 
       if (!(s.cameras||[]).length) {
@@ -305,6 +327,8 @@
                 <div class="id">${escapeHtml(c.deviceId)}</div>
                 <div class="url">${escapeHtml(c.rtspHd)}</div>
                 <button data-copy="${encodeURIComponent(c.rtspHd)}">Copy HD</button>
+                ${web.running ? `<button data-copy="${encodeURIComponent(embedCode(s, c.embedId))}">Copy embed</button>
+                <button data-copy="${encodeURIComponent(embedCode(s, c.embedId + "_hd"))}">Copy embed HD</button>` : ""}
               </div>
               <div class="ptz">
                 <div></div>
@@ -322,7 +346,7 @@
         $("camTable").querySelectorAll("[data-copy]").forEach(b => {
           b.onclick = () => {
             const t = b.textContent;
-            navigator.clipboard.writeText(decodeURIComponent(b.dataset.copy));
+            copyText(decodeURIComponent(b.dataset.copy));
             b.textContent = "ok";
             setTimeout(() => b.textContent = t, 800);
           };
@@ -365,6 +389,7 @@
           watchdog: $("fWd").checked,
           hls: $("fHls").checked,
           archive: $("fArch").checked,
+          webview: $("fWeb").checked,
           ...partial,
         }));
       } catch (e) {
@@ -374,7 +399,7 @@
       }
     }
 
-    ["fRtsp","fWd","fHls","fArch"].forEach(id => {
+    ["fRtsp","fWd","fHls","fArch","fWeb"].forEach(id => {
       $(id).onchange = () => setFlags();
     });
     $("btnQr").onclick = async () => {
@@ -386,7 +411,7 @@
       render(await api("/api/logout", {}));
     };
     $("btnRefresh").onclick = async () => render(await api("/api/cameras/refresh", {}));
-    $("btnYaml").onclick = () => navigator.clipboard.writeText(yamlText);
+    $("btnYaml").onclick = () => copyText(yamlText);
     $("btnRstRtsp").onclick = async () => render(await api("/api/restart/rtsp", {}));
     $("btnRstUi").onclick = async () => { await api("/api/restart/ui", {}); };
     $("btnRstAll").onclick = async () => { await api("/api/restart/all", {}); };

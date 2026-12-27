@@ -284,6 +284,23 @@ def test_backoff() -> None:
     manager_env(run, code=1)
 
 
+def test_status_does_not_wait_for_a_slow_start() -> None:
+    def run(m, started, killed, needles, now) -> None:
+        entered, release = threading.Event(), threading.Event()
+        gm.pids_matching = lambda n: (entered.set(), release.wait(5), [])[2]
+        worker = threading.Thread(target=m.sync, args=(ONE, 8554, True))
+        worker.start()
+        assert entered.wait(2)
+        t0 = time.monotonic()
+        m.status()
+        waited = time.monotonic() - t0
+        release.set()
+        worker.join()
+        assert waited < 1, waited
+
+    manager_env(run)
+
+
 def test_webview_flag_defaults_off() -> None:
     import services
 

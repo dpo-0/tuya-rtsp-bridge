@@ -198,7 +198,8 @@ class Go2rtcManager:
             del self._log[:-400]
 
     def _alive(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        proc = self._proc
+        return proc is not None and proc.poll() is None
 
     def _halt(self) -> None:
         proxy, self._proxy = self._proxy, None
@@ -223,10 +224,10 @@ class Go2rtcManager:
             self._reset()
 
     def status(self) -> dict:
-        with self._lock:
-            return {
-                "running": self._alive(),
-                "port": self._port,
-                "error": self._error,
-                "log": self._log[-40:],
-            }
+        # No lock: a start can take seconds and /api/state must not wait for it.
+        return {
+            "running": self._alive(),
+            "port": self._port,
+            "error": self._error,
+            "log": self._log[-40:],
+        }
