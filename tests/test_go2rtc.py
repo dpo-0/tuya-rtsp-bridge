@@ -2,13 +2,18 @@
 from __future__ import annotations
 
 import json
+import socket
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from go2rtc_manager import build_config, load_ports, unique_ids  # noqa: E402
+import go2rtc_manager as gm  # noqa: E402
+from go2rtc_manager import Go2rtcManager, build_config, load_ports, unique_ids  # noqa: E402
+from go2rtc_proxy import FilterProxy  # noqa: E402
 
 CAMS = [
     {"frigateId": "Depan", "rtspPath": "/Depan"},
@@ -52,6 +57,231 @@ def test_load_ports() -> None:
             assert load_ports(cfg) == (1984, 8555), text
         cfg.write_text('{"go2rtcPort": 3000, "go2rtcWebrtcPort": 3001}', encoding="utf-8")
         assert load_ports(cfg) == (3000, 3001)
+
+
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Backend:
+    """Stands in for go2rtc: records what reaches it, answers, echoes after 101."""
+
+    def __init__(self, status: str = "101 Switching Protocols") -> None:
+        self.status = status
+        self.seen: list[bytes] = []
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            conn.settimeout(2)
+            try:
+                self.seen.append(conn.recv(8192))
+                conn.sendall(f"HTTP/1.1 {self.status}\r\nContent-Length: 0\r\n\r\n".encode())
+                while True:
+                    data = conn.recv(8192)
+                    if not data:
+                        break
+                    self.seen.append(data)
+                    conn.sendall(data)
+            except OSError:
+                pass
+            conn.close()
+
+
+def talk(port: int, request: bytes, extra: bytes = b"") -> bytes:
+    with socket.create_connection(("127.0.0.1", port), 3) as c:
+        c.settimeout(3)
+        c.sendall(request)
+        out = c.recv(8192)
+        if extra:
+            try:
+                c.sendall(extra)
+                out += c.recv(8192)
+            except OSError:
+                pass
+        return out
+
+
+def get(target: str, headers: str = "Host: h\r\n") -> bytes:
+    return f"GET {target} HTTP/1.1\r\n{headers}\r\n".encode()
+
+
+WS = "Host: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+
+
+def with_proxy(backend: Backend, fn) -> None:
+    proxy = FilterProxy("127.0.0.1", free_port(), backend.port, {"a", "a_hd"})
+    proxy.start()
+    try:
+        fn(proxy.port)
+    finally:
+        proxy.stop()
+        backend.sock.close()
+
+
+def test_proxy_blocks_everything_but_known_cameras() -> None:
+    backend = Backend()
+
+    def run(port: int) -> None:
+        for target in (
+            "/api/ws?src=rtsp://10.0.0.1/x",
+            "/api/ws?src=webrtc%3Ahttp%3A%2F%2F10.0.0.1",
+            "/api/ws?src=a&src=rtsp://10.0.0.1/x",
+            "/api/ws?src=a&name=b",
+            "/api/ws?dst=a",
+            "/api/ws?src=a;src=rtsp://x",
+            "/api/ws",
+            "/api/streams",
+            "/api/config",
+            "/index.html",
+        ):
+            assert talk(port, get(target, WS)).startswith(b"HTTP/1.1 404"), target
+        assert talk(port, b"POST /api/ws?src=a HTTP/1.1\r\nHost: h\r\n\r\n").startswith(b"HTTP/1.1 404")
+        smuggle = get("/stream.html", "Host: h\nX: 1\r\n")
+        assert talk(port, smuggle).startswith(b"HTTP/1.1 404")
+        assert backend.seen == []
+
+    with_proxy(backend, run)
+
+
+def test_proxy_forwards_player_and_socket() -> None:
+    backend = Backend()
+
+    def run(port: int) -> None:
+        reply = talk(port, get("/api/ws?src=a_hd", WS + "Origin: http://h\r\nCookie: c=1\r\n"), b"ping")
+        assert reply.startswith(b"HTTP/1.1 101") and reply.endswith(b"ping"), reply
+        head = backend.seen[0]
+        assert head.startswith(b"GET /api/ws?src=a_hd HTTP/1.1\r\n")
+        assert b"origin: http://h" in head and b"cookie" not in head.lower()
+
+    with_proxy(backend, run)
+
+
+def test_proxy_never_forwards_a_second_request() -> None:
+    for status, target in (("200 OK", "/stream.html?src=a"), ("403 Forbidden", "/api/ws?src=a")):
+        backend = Backend(status)
+
+        def run(port: int) -> None:
+            talk(port, get(target, WS) + get("/api/streams"), get("/api/config"))
+            time.sleep(0.2)
+            assert len(backend.seen) == 1, backend.seen
+            assert b"/api/streams" not in backend.seen[0]
+
+        with_proxy(backend, run)
+
+
+class FakeProc:
+    def __init__(self, code=None) -> None:
+        self.code = code
+        self.stdout: list[str] = []
+
+    def poll(self):
+        return self.code
+
+    def terminate(self) -> None:
+        self.code = 0
+
+    def wait(self, timeout=None) -> int:
+        return 0
+
+    kill = terminate
+
+
+def manager_env(fn, *, code=None, exe=True, public=None) -> None:
+    started: list[float] = []
+    killed: list[list[int]] = []
+    now = [0.0]
+    needles: list[str] = []
+    old = gm.subprocess.Popen, gm.pids_matching, gm.kill_pids
+
+    def popen(cmd, **_kw):
+        started.append(now[0])
+        return FakeProc(code)
+
+    gm.subprocess.Popen = popen
+    gm.pids_matching = lambda n: needles.append(n) or [4321]
+    gm.kill_pids = lambda pids: killed.append(pids)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "config.json"
+            cfg.write_text(json.dumps({"go2rtcPort": public or free_port()}), encoding="utf-8")
+            binary = Path(d) / "go2rtc"
+            m = Go2rtcManager(Path(d), exe=lambda: binary if exe else None, clock=lambda: now[0], config_file=cfg)
+            try:
+                fn(m, started, killed, needles, now)
+            finally:
+                m.stop()
+    finally:
+        gm.subprocess.Popen, gm.pids_matching, gm.kill_pids = old
+
+
+ONE = CAMS[:1]
+
+
+def test_disabled_never_starts() -> None:
+    def run(m, started, killed, needles, now) -> None:
+        m.sync(ONE, 8554, False)
+        m.sync([], 8554, True)
+        assert started == [] and m.status()["error"] == ""
+
+    manager_env(run)
+
+
+def test_missing_binary() -> None:
+    def run(m, started, killed, needles, now) -> None:
+        m.sync(ONE, 8554, True)
+        assert started == [] and "not found" in m.status()["error"]
+
+    manager_env(run, exe=False)
+
+
+def test_port_busy() -> None:
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        busy = other.getsockname()[1]
+
+        def run(m, started, killed, needles, now) -> None:
+            m.sync(ONE, 8554, True)
+            assert started == [] and str(busy) in m.status()["error"]
+            assert killed == [[4321]]
+            assert needles[0].endswith("tuya-bridge-go2rtc.yaml")
+
+        manager_env(run, public=busy)
+
+
+def test_idempotent_and_restart_on_change() -> None:
+    def run(m, started, killed, needles, now) -> None:
+        m.sync(ONE, 8554, True)
+        m.sync(ONE, 8554, True)
+        assert len(started) == 1 and m.status()["running"]
+        m.sync(CAMS, 8554, True)
+        assert len(started) == 2
+        m.sync(CAMS, 8554, False)
+        assert not m.status()["running"]
+
+    manager_env(run)
+
+
+def test_backoff() -> None:
+    def run(m, started, killed, needles, now) -> None:
+        for t in (0.0, 1.0, 5.0, 6.0, 15.0):
+            now[0] = t
+            m.sync(ONE, 8554, True)
+        assert started == [0.0, 5.0, 15.0], started
+        assert m.status()["error"]
+
+    manager_env(run, code=1)
 
 
 def main() -> None:

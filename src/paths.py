@@ -75,6 +75,18 @@ def engine_exe() -> Path:
     return bin_dir() / name
 
 
+def go2rtc_exe() -> Path | None:
+    """Bundled go2rtc first, then the package location, then PATH."""
+    import shutil
+
+    name = "go2rtc.exe" if os.name == "nt" else "go2rtc"
+    for p in (bin_dir() / name, Path("/usr/lib") / APP_UNIX / "bin" / name):
+        if p.exists():
+            return p
+    w = shutil.which("go2rtc")
+    return Path(w) if w else None
+
+
 def vlc_dir() -> Path | None:
     """Folder that contains libvlc.dll / plugins. Bundled copy wins."""
     env = os.environ.get("TUYA_VLC_DIR")
