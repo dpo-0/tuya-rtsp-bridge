@@ -24,5 +24,9 @@ pkgbase = tuya-rtsp-bridge
 	options = !debug
 	source = tuya-rtsp-bridge-1.2.3.tar.gz
 	sha256sums = SKIP
+	source_x86_64 = go2rtc-1.11.0-x86_64::https://github.com/AlexxIT/go2rtc/releases/download/v1.11.0/go2rtc_linux_amd64
+	sha256sums_x86_64 = 1929e3f41bbb9dae76e0180a25271f019c66e291aef316e225fd044fbb51686c
+	source_aarch64 = go2rtc-1.11.0-aarch64::https://github.com/AlexxIT/go2rtc/releases/download/v1.11.0/go2rtc_linux_arm64
+	sha256sums_aarch64 = 876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0
 
 pkgname = tuya-rtsp-bridge

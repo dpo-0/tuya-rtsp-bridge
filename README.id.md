@@ -72,6 +72,15 @@ Mesin RTSP adalah **[tuya-ipc-terminal](https://github.com/seydx/tuya-ipc-termin
 
 Wilayah: Eropa Barat/Timur, AS Barat/Timur, Tiongkok, India.
 
+## Tampilan langsung di halaman web
+
+Nyalakan **Live view (browser)**, tekan **Copy embed** pada kamera, lalu tempel iframe-nya di halaman Anda.
+
+- Default mati. **Tanpa password:** siapa pun di jaringan Anda bisa menonton. Jangan teruskan port 1984 ke internet; pakai VPN atau reverse proxy dengan login.
+- Halaman `https://` memerlukan pemutar lewat HTTPS juga (reverse proxy dengan dukungan WebSocket).
+- `<NamaKamera>` adalah SD (H.264, jalan di semua browser); `<NamaKamera>_hd` adalah HD dan bergantung pada dukungan HEVC di browser.
+- Di Windows, izinkan go2rtc dan Python di firewall saat diminta. Port bisa diganti lewat `go2rtcPort` / `go2rtcWebrtcPort` di `config.json`.
+
 ## Pemasangan dalam 5 menit
 
 1. Windows 10/11 **atau Arch Linux**

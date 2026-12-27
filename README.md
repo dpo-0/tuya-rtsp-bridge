@@ -89,6 +89,19 @@ Signaling still uses Tuya cloud. When you watch from this PC, video typically st
 
 Supported login regions: Western Europe, Eastern Europe, USA West, USA East, China, India.
 
+## Live view in a web page
+
+Turn on **Live view (browser)**, then press **Copy embed** on a camera and paste the iframe into your page:
+
+```html
+<iframe src="http://<this-pc>:1984/stream.html?src=<CameraName>&mode=webrtc,mse" style="width:100%;aspect-ratio:16/9;border:0" allow="autoplay; fullscreen"></iframe>
+```
+
+- Off by default. **No password:** anyone on your network can watch. Do not forward port 1984 to the internet; use a VPN or a reverse proxy with login.
+- A page served over `https://` needs the player behind HTTPS too (reverse proxy with WebSocket support).
+- `<CameraName>` is SD (H.264, plays everywhere); `<CameraName>_hd` is HD and depends on the browser supporting HEVC.
+- On Windows, allow go2rtc and Python through the firewall when asked. Ports can be changed with `go2rtcPort` / `go2rtcWebrtcPort` in `config.json`.
+
 ---
 
 ## 5-minute setup

@@ -60,6 +60,10 @@ docker compose up -d --build
 
 Then open `http://<ha-host>:8787`, scan the QR, and point Frigate at `rtsp://127.0.0.1:8554/<CameraName>/hd`. Details: [docs/docker.md](docker.md).
 
+## Web page (iframe)
+
+No NVR needed: turn on **Live view (browser)** and use **Copy embed**. See [Live view in a web page](../README.md#live-view-in-a-web-page).
+
 ## VLC (debug only)
 
 ```

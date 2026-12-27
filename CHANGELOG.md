@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Live view in the browser: bundled go2rtc 1.11.0, **Copy embed** iframe per camera (off by default, no password)
+
 ## 1.2.6
 
 - HA add-on: bust Docker git-clone cache (stale 1.2.4 image after “update”)

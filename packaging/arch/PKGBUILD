@@ -49,6 +49,14 @@ else
   sha256sums=('SKIP')
 fi
 
+# Browser live view: official go2rtc binary (MIT), appended to the sources above.
+_go2rtc=1.11.0
+_go2rtc_url="https://github.com/AlexxIT/go2rtc/releases/download/v$_go2rtc"
+source_x86_64=("go2rtc-$_go2rtc-x86_64::$_go2rtc_url/go2rtc_linux_amd64")
+source_aarch64=("go2rtc-$_go2rtc-aarch64::$_go2rtc_url/go2rtc_linux_arm64")
+sha256sums_x86_64=('1929e3f41bbb9dae76e0180a25271f019c66e291aef316e225fd044fbb51686c')
+sha256sums_aarch64=('876cb62cd9140e8bb21db02b4539d44aed5b565bc24996cb94f8b9e87ea035f0')
+
 options=('!strip' '!debug')
 
 # Build local source tarball before makepkg integrity checks when not RELEASE=1.
@@ -116,6 +124,7 @@ package() {
   fi
 
   install -Dm755 "$srcdir/tuya-ipc-terminal" "$root/bin/tuya-ipc-terminal"
+  install -Dm755 "$srcdir/go2rtc-$_go2rtc-$CARCH" "$root/bin/go2rtc"
 
   /usr/bin/python -m pip install \
     --no-index \
