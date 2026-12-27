@@ -8,9 +8,10 @@ import threading
 import time
 from pathlib import Path
 from typing import Callable
+from urllib.parse import quote
 
 from go2rtc_proxy import FilterProxy
-from paths import config_path, go2rtc_exe
+from paths import config_path, go2rtc_exe, read_config
 from procutil import creationflags, kill_pids, pids_matching
 
 DEFAULT_API_PORT = 1984
@@ -61,7 +62,8 @@ def build_config(
         "streams:",
     ]
     for sid, cam in zip(unique_ids(cameras), cameras):
-        path = "/" + str(cam.get("rtspPath") or "").lstrip("/")
+        # go2rtc reads "#" and "?" as options; the engine decodes the path again.
+        path = "/" + quote(str(cam.get("rtspPath") or "").lstrip("/"))
         base = f"rtsp://127.0.0.1:{rtsp_port}{path}"
         lines.append(f"  {_q(sid)}: {_q(base + '/sd')}")
         lines.append(f"  {_q(sid + '_hd')}: {_q(base + '/hd')}")
@@ -70,12 +72,7 @@ def build_config(
 
 def load_ports(cfg: Path) -> tuple[int, int]:
     """(public web port, WebRTC port) from config.json; bad values fall back."""
-    try:
-        raw = json.loads(Path(cfg).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = {}
-    if not isinstance(raw, dict):
-        raw = {}
+    raw = read_config(cfg)
 
     def port(key: str, default: int) -> int:
         v = raw.get(key)
@@ -113,7 +110,6 @@ class Go2rtcManager:
         self._lock = threading.RLock()
         self._proc = None
         self._proxy: FilterProxy | None = None
-        self._internal = 0
         self._key: tuple | None = None
         self._port = DEFAULT_API_PORT
         self._error = ""
@@ -133,9 +129,8 @@ class Go2rtcManager:
                 self._error = "go2rtc not found"
                 return
             public, webrtc = load_ports(self._config_file or config_path())
-            self._internal = self._internal or _free_port()
-            text = build_config(cameras, rtsp_port, self._internal, webrtc)
-            key = (str(exe), public, text)
+            # Port 0 stands in: the real one is picked anew for every start.
+            key = (str(exe), public, webrtc, build_config(cameras, rtsp_port, 0, webrtc))
             if key != self._key:
                 self._reset()
                 self._key, self._port = key, public
@@ -153,19 +148,28 @@ class Go2rtcManager:
             self._next_try = now + self._delay
             self._delay = min(self._delay * 2, MAX_DELAY)
             ids = unique_ids(cameras)
-            self._start(exe, text, public, set(ids) | {f"{i}_hd" for i in ids})
+            internal = _free_port()
+            text = build_config(cameras, rtsp_port, internal, webrtc)
+            self._start(exe, text, public, webrtc, internal, set(ids) | {f"{i}_hd" for i in ids})
 
-    def _start(self, exe: Path, text: str, public: int, known: set[str]) -> None:
+    def _start(
+        self, exe: Path, text: str, public: int, webrtc: int, internal: int, known: set[str]
+    ) -> None:
         cfg = self.data_dir / CONFIG_NAME
         # Only a go2rtc we started earlier carries our config path.
         leftovers = pids_matching(str(cfg))
         if leftovers:
             kill_pids(leftovers)
         busy = f"port {public} already in use"
-        if _port_in_use(public):
-            self._error = busy
+        if public == webrtc:
+            self._error = f"go2rtcPort and go2rtcWebrtcPort are both {public}"
             return
-        proxy = FilterProxy("0.0.0.0", public, self._internal, known)
+        # go2rtc only logs a taken WebRTC port and carries on without WebRTC.
+        for port in (public, webrtc):
+            if _port_in_use(port):
+                self._error = f"port {port} already in use"
+                return
+        proxy = FilterProxy("0.0.0.0", public, internal, known)
         try:
             proxy.start()
         except OSError:

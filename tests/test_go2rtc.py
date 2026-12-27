@@ -44,7 +44,7 @@ def test_config_odd_path_and_ports() -> None:
     cams = [{"frigateId": "a", "rtspPath": 'Kamar: "Anak" 子'}]
     y = build_config(cams, rtsp_port=9000, api_port=2000, webrtc_port=2001)
     line = next(l for l in y.splitlines() if l.strip().startswith('"a":'))
-    assert json.loads(line.split(": ", 1)[1]) == 'rtsp://127.0.0.1:9000/Kamar: "Anak" 子/sd'
+    assert json.loads(line.split(": ", 1)[1]) == "rtsp://127.0.0.1:9000/Kamar%3A%20%22Anak%22%20%E5%AD%90/sd"
     assert 'listen: ":2001"' in y
 
 
@@ -197,7 +197,7 @@ class FakeProc:
     kill = terminate
 
 
-def manager_env(fn, *, code=None, exe=True, public=None) -> None:
+def manager_env(fn, *, code=None, exe=True, public=None, webrtc=None) -> None:
     started: list[float] = []
     killed: list[list[int]] = []
     now = [0.0]
@@ -214,7 +214,9 @@ def manager_env(fn, *, code=None, exe=True, public=None) -> None:
     try:
         with tempfile.TemporaryDirectory() as d:
             cfg = Path(d) / "config.json"
-            cfg.write_text(json.dumps({"go2rtcPort": public or free_port()}), encoding="utf-8")
+            ports = {"go2rtcPort": public or free_port()}
+            ports["go2rtcWebrtcPort"] = ports["go2rtcPort"] if webrtc == "same" else webrtc or free_port()
+            cfg.write_text(json.dumps(ports), encoding="utf-8")
             binary = Path(d) / "go2rtc"
             m = Go2rtcManager(Path(d), exe=lambda: binary if exe else None, clock=lambda: now[0], config_file=cfg)
             try:
@@ -319,6 +321,72 @@ def test_bundle_rejects_wrong_download() -> None:
         finally:
             bb.CACHE, bb.BIN = old
         assert not junk.exists() and not (Path(d) / "bin" / "go2rtc.exe").exists()
+
+
+def test_corrupt_or_bom_config_json() -> None:
+    import i18n
+
+    old = i18n.config_path
+    with tempfile.TemporaryDirectory() as d:
+        cfg = Path(d) / "config.json"
+        i18n.config_path = lambda: cfg
+        try:
+            for raw in (b"[]", b'"x"', b"{rusak", '{"lang": "de"}'.encode("utf-16"), b"\xe9"):
+                cfg.write_bytes(raw)
+                assert i18n.load_lang() == "en", raw
+                i18n.save_lang("id")
+                assert json.loads(cfg.read_text(encoding="utf-8")) == {"lang": "id"}, raw
+            cfg.write_bytes(b'\xef\xbb\xbf{"lang": "de", "go2rtcPort": 3000}')
+            assert load_ports(cfg) == (3000, 8555)
+            assert i18n.load_lang() == "de"
+            i18n.save_lang("id")
+            assert load_ports(cfg) == (3000, 8555)
+        finally:
+            i18n.config_path = old
+
+
+def test_url_special_characters_are_encoded() -> None:
+    y = build_config([{"frigateId": "a", "rtspPath": "/Cam_#2?%"}])
+    assert '"rtsp://127.0.0.1:8554/Cam_%232%3F%25/sd"' in y
+
+
+def test_webrtc_port_busy_or_equal() -> None:
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        busy = other.getsockname()[1]
+
+        def run(m, started, killed, needles, now) -> None:
+            m.sync(ONE, 8554, True)
+            assert started == [] and str(busy) in m.status()["error"], m.status()
+
+        manager_env(run, webrtc=busy)
+
+    def same(m, started, killed, needles, now) -> None:
+        m.sync(ONE, 8554, True)
+        assert started == [] and "go2rtcWebrtcPort" in m.status()["error"], m.status()
+
+    manager_env(same, webrtc="same")
+
+
+def test_each_start_takes_a_new_internal_port() -> None:
+    handed = iter(range(40001, 40010))
+    old = gm._free_port
+
+    def run(m, started, killed, needles, now) -> None:
+        cfg = m.data_dir / gm.CONFIG_NAME
+        m.sync(ONE, 8554, True)
+        m.sync(ONE, 8554, True)
+        assert len(started) == 1 and "127.0.0.1:40001" in cfg.read_text(encoding="utf-8")
+        m.sync(ONE, 8554, False)
+        m.sync(ONE, 8554, True)
+        assert len(started) == 2 and "127.0.0.1:40002" in cfg.read_text(encoding="utf-8")
+
+    gm._free_port = lambda: next(handed)
+    try:
+        manager_env(run)
+    finally:
+        gm._free_port = old
 
 
 def test_webview_flag_defaults_off() -> None:

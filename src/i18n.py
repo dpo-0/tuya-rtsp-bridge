@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from paths import config_path
+from paths import config_path, read_config
 
 LANGS = ("en", "de", "nl", "fr", "es", "pt", "it", "pl", "cs", "ru", "uk", "id", "zh", "hi", "ja", "ko", "he", "yi")
 
@@ -1119,16 +1119,8 @@ _lang = "en"
 
 def load_lang() -> str:
     global _lang
-    p = config_path()
-    if p.exists():
-        try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-            if raw.get("lang") in LANGS:
-                _lang = raw["lang"]
-                return _lang
-        except (OSError, json.JSONDecodeError):
-            pass
-    _lang = "en"
+    lang = read_config(config_path()).get("lang")
+    _lang = lang if lang in LANGS else "en"
     return _lang
 
 
@@ -1137,13 +1129,8 @@ def save_lang(lang: str) -> None:
     if lang not in LANGS:
         lang = "en"
     _lang = lang
-    cfg: dict[str, Any] = {}
     p = config_path()
-    if p.exists():
-        try:
-            cfg = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            cfg = {}
+    cfg: dict[str, Any] = read_config(p)
     cfg["lang"] = lang
     p.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 

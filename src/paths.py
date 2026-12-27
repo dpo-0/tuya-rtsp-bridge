@@ -46,6 +46,17 @@ def config_path() -> Path:
     return user_data() / "config.json"
 
 
+def read_config(p: Path) -> dict:
+    """config.json as a dict; {} when missing or unreadable. Users edit it by hand."""
+    import json
+
+    try:
+        raw = json.loads(Path(p).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def web_dir() -> Path:
     return install_root() / "web"
 
