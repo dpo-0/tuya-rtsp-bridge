@@ -34,8 +34,8 @@ def test_config() -> None:
     assert "modules: [api, ws, rtsp, webrtc, mse, mp4]" in y
     assert "allow_paths: [/, /api/ws]" in y
     assert 'listen: "127.0.0.1:2345"' in y
-    assert '"Depan": "rtsp://127.0.0.1:8554/Depan/sd"' in y
-    assert '"Depan_2_hd": "rtsp://127.0.0.1:8554/abc123/hd"' in y
+    assert '"Depan": "rtsp://127.0.0.1:8554/Depan/sd#timeout=30"' in y
+    assert '"Depan_2_hd": "rtsp://127.0.0.1:8554/abc123/hd#timeout=30"' in y
     assert 'rtsp:\n  listen: ""' in y
     assert "exec" not in y and "echo" not in y
 
@@ -44,7 +44,7 @@ def test_config_odd_path_and_ports() -> None:
     cams = [{"frigateId": "a", "rtspPath": 'Kamar: "Anak" 子'}]
     y = build_config(cams, rtsp_port=9000, api_port=2000, webrtc_port=2001)
     line = next(l for l in y.splitlines() if l.strip().startswith('"a":'))
-    assert json.loads(line.split(": ", 1)[1]) == "rtsp://127.0.0.1:9000/Kamar%3A%20%22Anak%22%20%E5%AD%90/sd"
+    assert json.loads(line.split(": ", 1)[1]) == "rtsp://127.0.0.1:9000/Kamar%3A%20%22Anak%22%20%E5%AD%90/sd#timeout=30"
     assert 'listen: ":2001"' in y
 
 
@@ -347,7 +347,7 @@ def test_corrupt_or_bom_config_json() -> None:
 
 def test_url_special_characters_are_encoded() -> None:
     y = build_config([{"frigateId": "a", "rtspPath": "/Cam_#2?%"}])
-    assert '"rtsp://127.0.0.1:8554/Cam_%232%3F%25/sd"' in y
+    assert '"rtsp://127.0.0.1:8554/Cam_%232%3F%25/sd#timeout=30"' in y
 
 
 def test_webrtc_port_busy_or_equal() -> None:

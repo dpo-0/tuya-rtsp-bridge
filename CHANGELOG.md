@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Live view in the browser: bundled go2rtc 1.11.0, **Copy embed** iframe per camera (off by default, no password)
+- Fix black `hd` streams: the engine now sends HEVC video with the payload type its SDP announces (96), and go2rtc waits up to 30 s for a camera to open
 
 ## 1.2.6
 

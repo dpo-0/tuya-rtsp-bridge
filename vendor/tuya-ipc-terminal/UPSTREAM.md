@@ -30,6 +30,9 @@ Applied on top of `d65b3e9`. Kept small on purpose.
 4. **`cmd/cameras/cameras.go`** — treat doorbells / `sp_*` / p2p devices as
    cameras; do not drop a device if WebRTC config fails.
 
+5. **`pkg/rtsp/forwarder.go`** — forward video with payload type 96, the one
+   the SDP announces. HEVC (`hd`) cameras send 95, which players drop.
+
 Re-apply after an upstream pull:
 
 ```bat

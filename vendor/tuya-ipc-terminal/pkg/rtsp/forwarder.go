@@ -12,6 +12,9 @@ import (
 	"github.com/pion/rtp"
 )
 
+// Payload type of the video track in the SDP (see protocol.go)
+const videoPayloadType = 96
+
 // RTP transport mode (UDP or TCP)
 type TransportMode int
 
@@ -267,8 +270,11 @@ func (rf *RTPForwarder) ForwardVideoPacket(packet *rtp.Packet) {
 		return
 	}
 
-	// Serialize packet
-	data, err := packet.Marshal()
+	// Serialize packet with the payload type our SDP announces (HEVC cameras
+	// send 95, which players would drop)
+	announced := *packet
+	announced.PayloadType = videoPayloadType
+	data, err := announced.Marshal()
 	if err != nil {
 		core.Logger.Error().Err(err).Msg("Error marshaling video RTP packet")
 		return

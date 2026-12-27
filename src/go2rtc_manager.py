@@ -61,12 +61,15 @@ def build_config(
         f'  listen: ":{webrtc_port}"',
         "streams:",
     ]
+    # The engine needs ~10 s to open a camera in HD; go2rtc gives up after 5 s
+    # and every reconnect restarts that wait.
+    wait = "#timeout=30"
     for sid, cam in zip(unique_ids(cameras), cameras):
         # go2rtc reads "#" and "?" as options; the engine decodes the path again.
         path = "/" + quote(str(cam.get("rtspPath") or "").lstrip("/"))
         base = f"rtsp://127.0.0.1:{rtsp_port}{path}"
-        lines.append(f"  {_q(sid)}: {_q(base + '/sd')}")
-        lines.append(f"  {_q(sid + '_hd')}: {_q(base + '/hd')}")
+        lines.append(f"  {_q(sid)}: {_q(base + '/sd' + wait)}")
+        lines.append(f"  {_q(sid + '_hd')}: {_q(base + '/hd' + wait)}")
     return "\n".join(lines) + "\n"
 
 
