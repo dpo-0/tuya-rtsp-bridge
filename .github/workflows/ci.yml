@@ -14,10 +14,12 @@ jobs:
         with:
           python-version: "3.11"
       - name: Syntax
-        run: python -m py_compile src/*.py tests/test_i18n.py tests/test_paths.py tests/test_go2rtc.py
+        run: python -m py_compile src/*.py tests/test_i18n.py tests/test_paths.py tests/test_go2rtc.py tests/test_ui_http.py
       - name: i18n keys
         run: python tests/test_i18n.py
       - name: path helpers
         run: python tests/test_paths.py
       - name: go2rtc live view
         run: python tests/test_go2rtc.py
+      - name: one UI server per port
+        run: python tests/test_ui_http.py

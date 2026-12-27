@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 import traceback
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -22,6 +22,7 @@ from hd_proxy import MultiHdProxy
 from tuya_client import REGIONS, TuyaClient, safe_poll_text, slug
 from local_ptz import LocalPtz
 from go2rtc_manager import Go2rtcManager, unique_ids
+from ui_http import claim_port
 import services
 
 from paths import tuya_data, user_data, web_dir
@@ -521,6 +522,11 @@ def _attach_file_log() -> None:
 def main() -> None:
     _attach_file_log()
     WEB.mkdir(parents=True, exist_ok=True)
+    # A second server must not get as far as starting an engine or go2rtc.
+    httpd = claim_port((HOST, PORT), Handler)
+    if httpd is None:
+        print(f"Port {PORT} already in use: the bridge is already running.")
+        return
     if client.login:
         try:
             # Always discover cameras when session is loaded
@@ -539,7 +545,7 @@ def main() -> None:
             set_phase("logged_in", f"Sitzung geladen. Kamerasuche: {exc}")
 
     threading.Thread(target=watch_webview, daemon=True).start()
-    httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+    httpd.server_activate()
     print(f"Tuya-Brücke: http://127.0.0.1:{PORT}  (PTZ=LAN-DP 119)")
     try:
         httpd.serve_forever()
