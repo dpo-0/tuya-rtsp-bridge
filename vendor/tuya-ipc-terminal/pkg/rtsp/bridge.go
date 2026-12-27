@@ -166,6 +166,10 @@ func (wb *WebRTCBridge) Start() error {
 }
 
 func (wb *WebRTCBridge) Stop() {
+	// Start holds the lock while it waits for the camera, and an offline camera
+	// never answers: end that wait first, or Stop (and its caller's locks) hang.
+	wb.waiter.Done(errors.New("stream stopped while connecting"))
+
 	wb.mutex.Lock()
 	defer wb.mutex.Unlock()
 
