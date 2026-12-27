@@ -16,6 +16,7 @@ DEFAULTS = {
     "watchdog": True,
     "archive": False,
     "hls": False,
+    "webview": False,
 }
 
 

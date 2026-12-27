@@ -21,6 +21,7 @@ from rtsp_manager import RtspManager
 from hd_proxy import MultiHdProxy
 from tuya_client import REGIONS, TuyaClient, safe_poll_text, slug
 from local_ptz import LocalPtz
+from go2rtc_manager import Go2rtcManager, unique_ids
 import services
 
 from paths import tuya_data, user_data, web_dir
@@ -38,6 +39,8 @@ rtsp = RtspManager(ROOT)
 hd_proxy = MultiHdProxy()
 sd_proxy = MultiHdProxy(copy=True)
 local_ptz = LocalPtz(DATA, client)
+webview = Go2rtcManager(ROOT)
+shutting_down = threading.Event()
 state_lock = threading.Lock()
 ui_state = {
     "phase": "idle",
@@ -61,6 +64,33 @@ def lan_ip() -> str:
         s.close()
 
 
+def stream_cameras() -> list[dict]:
+    """Name and engine path of each camera, as go2rtc needs them."""
+    return [
+        {
+            "frigateId": slug(cam.get("deviceName") or cam.get("deviceId") or "cam"),
+            "rtspPath": cam.get("rtspPath") or f"/{cam.get('deviceId')}",
+        }
+        for cam in client.cameras
+    ]
+
+
+def sync_webview() -> None:
+    """Start, stop or restart go2rtc to match the flag, the engine and the cameras."""
+    if shutting_down.is_set():
+        return
+    enabled = bool(services.load_flags()["webview"] and client.login and rtsp.running())
+    webview.sync(stream_cameras(), rtsp.port, enabled)
+
+
+def watch_webview() -> None:
+    while not shutting_down.wait(5):
+        try:
+            sync_webview()
+        except Exception:
+            traceback.print_exc()
+
+
 def public_state() -> dict:
     ip = lan_ip()
     login = client.login or {}
@@ -78,6 +108,8 @@ def public_state() -> dict:
                 "frigateId": fid,
             }
         )
+    for cam, embed_id in zip(cameras, unique_ids(stream_cameras())):
+        cam["embedId"] = embed_id
     with state_lock:
         phase = ui_state["phase"]
         message = ui_state["message"]
@@ -105,6 +137,7 @@ def public_state() -> dict:
         "rtsp": rtsp.status(),
         "hdProxy": hd_proxy.status(),
         "sdProxy": sd_proxy.status(),
+        "webview": webview.status(),
         "lanIp": ip,
         "uiPort": PORT,
         "lang": __import__("i18n").current_lang(),
@@ -130,6 +163,7 @@ def apply_service_flags(body: dict) -> dict:
         sd_proxy.stop()
     services.set_watchdog(flags["watchdog"])
     services.set_archive(flags["archive"])
+    sync_webview()
     return flags
 
 
@@ -144,6 +178,8 @@ def restart_rtsp_engine() -> None:
 def restart_ui_later() -> None:
     from procutil import creationflags, python_exe
 
+    shutting_down.set()
+    webview.stop()
     server = Path(__file__).resolve()
     exe = python_exe()
     flags = creationflags()
@@ -394,6 +430,7 @@ class Handler(SimpleHTTPRequestHandler):
                 hd_proxy.stop()
                 sd_proxy.stop()
                 rtsp.stop()
+                webview.stop()
                 client.logout()
                 set_phase("idle", "Abgemeldet.")
                 self._json(200, public_state())
@@ -422,6 +459,7 @@ class Handler(SimpleHTTPRequestHandler):
                 hd_proxy.stop()
                 sd_proxy.stop()
                 rtsp.stop()
+                webview.stop()
                 self._json(200, public_state())
                 return
             if path == "/api/hd-proxy/start":
@@ -500,6 +538,7 @@ def main() -> None:
         except Exception as exc:
             set_phase("logged_in", f"Sitzung geladen. Kamerasuche: {exc}")
 
+    threading.Thread(target=watch_webview, daemon=True).start()
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Tuya-Brücke: http://127.0.0.1:{PORT}  (PTZ=LAN-DP 119)")
     try:
@@ -508,6 +547,8 @@ def main() -> None:
         hd_proxy.stop()
         sd_proxy.stop()
         rtsp.stop()
+        shutting_down.set()
+        webview.stop()
         httpd.server_close()
 
 

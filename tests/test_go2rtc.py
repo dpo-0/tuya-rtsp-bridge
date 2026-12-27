@@ -284,6 +284,12 @@ def test_backoff() -> None:
     manager_env(run, code=1)
 
 
+def test_webview_flag_defaults_off() -> None:
+    import services
+
+    assert services.DEFAULTS["webview"] is False
+
+
 def main() -> None:
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_")]
     for _name, fn in tests:
