@@ -49,6 +49,14 @@ If PTZ or live video is flaky, run the native Windows app instead of the contain
 
 Use `127.0.0.1` as the bridge IP (see [nvr.md](nvr.md) and `examples/frigate.yml`). Do **not** also add the official Tuya / `tuya://` integration for the same cameras — it steals the live session.
 
+## Live view in the browser
+
+Turn on **Live view (browser)** in the web UI, then use **Copy embed** on a camera. There is no password: anyone on your network can watch.
+
+- Ports: `1984` (player), `8555` TCP+UDP (WebRTC video).
+- With `docker-compose.ports.yml` (no host network) WebRTC cannot reach the container address, so the player falls back to MSE. Open the web UI by the computer's LAN IP, not `localhost`, before copying the embed code.
+- If another go2rtc (for example Home Assistant's) already uses these ports, set `go2rtcPort` / `go2rtcWebrtcPort` in `config.json` (`./config/tuya-rtsp-bridge/config.json`).
+
 ## Updates
 
 ```bash

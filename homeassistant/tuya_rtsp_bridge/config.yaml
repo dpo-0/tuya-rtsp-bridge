@@ -14,9 +14,15 @@ host_network: true
 ports:
   8787/tcp: 8787
   8554/tcp: 8554
+  1984/tcp: 1984
+  8555/tcp: 8555
+  8555/udp: 8555
 ports_description:
   8787/tcp: Web UI / API (Create QR, camera list)
   8554/tcp: RTSP for NVR clients
+  1984/tcp: Browser live view (when switched on)
+  8555/tcp: Live view WebRTC
+  8555/udp: Live view WebRTC
 map:
   - addon_config:rw
   - data:rw

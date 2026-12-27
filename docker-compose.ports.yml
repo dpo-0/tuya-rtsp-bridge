@@ -12,6 +12,10 @@ services:
     ports:
       - "8787:8787"
       - "8554:8554"
+      # browser live view (only used when switched on)
+      - "1984:1984"
+      - "8555:8555"
+      - "8555:8555/udp"
     environment:
       TUYA_BRIDGE_ROOT: /app
       XDG_DATA_HOME: /data

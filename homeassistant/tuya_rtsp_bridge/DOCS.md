@@ -16,6 +16,10 @@ RTSP URL:
 rtsp://HOME-IP:8554/Camera_Name/hd
 ```
 
+## Live view in the browser
+
+Turn on **Live view (browser)** in the web UI, then **Copy embed** and paste the iframe into your page. No password: anyone on your network can watch. It uses ports `1984` and `8555`; if another go2rtc already has them, set `go2rtcPort` / `go2rtcWebrtcPort` in `/config/tuya-rtsp-bridge/config.json`.
+
 ## Update (empty camera list)
 
 **Restart is not enough.** On the add-on page:
